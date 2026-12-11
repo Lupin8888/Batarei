@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="110dp" android:minHeight="50dp"
+    android:targetCellWidth="2" android:targetCellHeight="1"
+    android:minResizeWidth="40dp" android:minResizeHeight="40dp"
+    android:updatePeriodMillis="0" android:resizeMode="horizontal|vertical"
+    android:description="@string/arc_2x1"
+    android:initialLayout="@layout/glance_default_loading_layout"
+    android:widgetCategory="home_screen|keyguard"
+    android:previewImage="@drawable/preview_circles_2x1"
+    android:configure="com.example.gauges.WidgetSettingsActivity"
+    android:widgetFeatures="reconfigurable|configuration_optional" />

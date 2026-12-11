@@ -1,0 +1,299 @@
+package com.example.gauges
+
+import android.appwidget.AppWidgetManager
+import android.content.Context
+import android.content.SharedPreferences
+import android.util.Log
+import android.graphics.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.glance.*
+import androidx.glance.action.ActionParameters
+import androidx.glance.action.actionParametersOf
+import androidx.glance.action.actionStartActivity
+import androidx.glance.action.clickable
+import androidx.glance.appwidget.*
+import androidx.glance.layout.*
+import com.example.gauges.shared.*
+import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
+import kotlin.math.asin
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * «Круги» в стиле Samsung «Состояние аккумулятора»: дуга с разрывом внизу, иконка внутри,
+ * число в разрыве, ⚡ при зарядке, мелкая температура под числом. Рисуется одной картинкой
+ * точно под размер виджета, поэтому выглядит одинаково на любом лаунчере.
+ */
+class ArcWidget : GlanceAppWidget() {
+    override val sizeMode: SizeMode = SizeMode.Exact
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        // Сетка не задана заранее: сколько кругов помещается в реальный размер виджета,
+        // столько и рисуем. Растянули — круги добавились, сузили — лишние ушли.
+        val appId = GlanceAppWidgetManager(context).getAppWidgetId(id)
+        provideContent {
+            val revision = widgetRevision(context, appId)
+            Content(context, appId, revision)
+        }
+    }
+
+    @Composable
+    private fun Content(c: Context, appId: Int, revision: Int) {
+        val size: DpSize = LocalSize.current
+        val d = c.resources.displayMetrics.density
+        val w = max(1, (size.width.value * d).toInt())
+        val h = max(1, (size.height.value * d).toInt())
+        val st = remember(revision) { WCfg.of(c, appId) }
+        val g = ArcRenderer.grid(w, h, d, st.scale)
+        val count = g.cols * g.rows
+        val slots = remember(revision, count) { Slots.resolve(c, appId, count, Store.load(c)) }
+        val bmp = ArcRenderer.render(c, w, h, g, slots, st)
+        Box(GlanceModifier.fillMaxSize()) {
+            Image(ImageProvider(bmp), "Заряд устройств", GlanceModifier.fillMaxSize(),
+                contentScale = androidx.glance.layout.ContentScale.FillBounds)
+            // Невидимые «кнопки» поверх кругов: касание круга → выбор устройства для этого места.
+            // В строке/столбце Glance не больше 10 элементов, поэтому длинные ряды делим на группы по 10.
+            Column(GlanceModifier.fillMaxSize().padding(horizontal = (g.padX / d).dp, vertical = (g.padY / d).dp)) {
+                (0 until g.rows).chunked(10).forEach { rowGroup ->
+                    Column {
+                        rowGroup.forEach { r ->
+                            Row(GlanceModifier.height((g.ch / d).dp)) {
+                                (0 until g.cols).chunked(10).forEach { colGroup ->
+                                    Row {
+                                        colGroup.forEach { col ->
+                                            val i = r * g.cols + col
+                                            Box(GlanceModifier.width((g.cw / d).dp).height((g.ch / d).dp)
+                                                .clickable(actionStartActivity<PickActivity>(
+                                                    actionParametersOf(PickActivity.KEY_WIDGET to appId, PickActivity.KEY_SLOT to i,
+                                                        PickActivity.KEY_COUNT to slots.size)))) {}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Размер кругов: множитель к базовому диаметру, ползунок в настройках. От него зависит, сколько кругов влезет. */
+object SizeCfg {
+    const val BASE_DP = 29f        // диаметр круга при 100 % (как в 0.9 на внешнем экране Fold)
+    const val DEF = 1.0f
+    const val MAX = 3.0f
+    fun scale(c: Context) = Cfg.p(c).getFloat("circleScale", DEF)
+    fun set(c: Context, v: Float) { Cfg.p(c).edit().putFloat("circleScale", v).apply(); WCfg.clearAll(c, "circleScale") }
+    /** Какой размер вообще помещается по высоте и ширине виджета (в долях от 100 %). */
+    fun maxFit(wPx: Int, hPx: Int, dens: Float) = min(hPx / 1.41f, wPx / 1.90f) / (BASE_DP * dens)
+}
+
+/**
+ * Настройки одного виджета. Если у виджета своих настроек нет, берутся общие из приложения.
+ * Свои задаются из самого виджета: долгое нажатие → «Настройки» или касание круга → «Настройки виджета».
+ */
+data class WSet(val scale: Float, val bgOn: Boolean, val bgAlpha: Float, val fsTemp: Float, val fsCharge: Float)
+
+object WCfg {
+    private val styleKeys = listOf("circleScale", "bgOn", "bgAlpha", "fsTemp", "fsCharge")
+
+    fun affects(id: Int, key: String) = key in styleKeys || styleKeys.any { k(it, id) == key }
+
+    private fun k(key: String, id: Int) = "${key}_w$id"
+    /** Виджет стоит на экране блокировки (хост сообщает категорию keyguard). */
+    fun onLockScreen(c: Context, id: Int) = try {
+        android.appwidget.AppWidgetManager.getInstance(c).getAppWidgetOptions(id)
+            .getInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY, -1) ==
+            android.appwidget.AppWidgetProviderInfo.WIDGET_CATEGORY_KEYGUARD
+    } catch (e: Exception) { false }
+    fun of(c: Context, id: Int): WSet {
+        val p = Cfg.p(c)
+        return WSet(
+            p.getFloat(k("circleScale", id), SizeCfg.scale(c)),
+            p.getBoolean(k("bgOn", id), if (onLockScreen(c, id)) false else BgCfg.on(c)),   // на экране блокировки — без фона
+            p.getFloat(k("bgAlpha", id), BgCfg.alpha(c)),
+            p.getFloat(k("fsTemp", id), FontCfg.temp(c)),
+            p.getFloat(k("fsCharge", id), FontCfg.charge(c)))
+    }
+    /** Сохраняет только то, что поменяли в этом виджете; остальное продолжает идти из общих настроек. */
+    fun save(c: Context, id: Int, old: WSet, s: WSet) = Cfg.p(c).edit().apply {
+        if (s.scale != old.scale) putFloat(k("circleScale", id), s.scale)
+        if (s.bgOn != old.bgOn) putBoolean(k("bgOn", id), s.bgOn)
+        if (s.bgAlpha != old.bgAlpha) putFloat(k("bgAlpha", id), s.bgAlpha)
+        if (s.fsTemp != old.fsTemp) putFloat(k("fsTemp", id), s.fsTemp)
+        if (s.fsCharge != old.fsCharge) putFloat(k("fsCharge", id), s.fsCharge)
+    }.apply()
+    /** Общая настройка из приложения применяется ко всем виджетам: снимаем их личные значения этого параметра. */
+    fun clearAll(c: Context, vararg keys: String) {
+        val p = Cfg.p(c); val e = p.edit()
+        p.all.keys.filter { name -> keys.any { name.startsWith("${it}_w") } }.forEach { e.remove(it) }
+        e.apply()
+    }
+    fun reset(c: Context, id: Int) = Cfg.p(c).edit().apply {
+        styleKeys.forEach { remove(k(it, id)) }
+    }.apply()
+}
+
+/** Фон «Кругов»: включён или нет и насколько плотный (0–100 %). Без фона круги лежат прямо на обоях. */
+object BgCfg {
+    fun on(c: Context) = Cfg.p(c).getBoolean("bgOn", true)
+    fun alpha(c: Context) = Cfg.p(c).getFloat("bgAlpha", 1f)
+    fun set(c: Context, on: Boolean, alpha: Float) {
+        Cfg.p(c).edit().putBoolean("bgOn", on).putFloat("bgAlpha", alpha).apply(); WCfg.clearAll(c, "bgOn", "bgAlpha")
+    }
+}
+
+/**
+ * Какое устройство в каком круге. Для каждого виджета хранится карта «номер места → устройство».
+ * Место без выбора заполняется по порядку оставшимися устройствами; когда устройства кончились — «+».
+ * "-" — место нарочно оставлено пустым.
+ */
+object Slots {
+    const val EMPTY = CircleSlots.EMPTY
+    fun key(g: Gauge) = CircleSlots.key(g)
+    fun preferenceKey(id: Int) = "slots_$id"
+    fun get(c: Context, id: Int): Map<Int, String> = try {
+        val o = JSONObject(Cfg.p(c).getString(preferenceKey(id), "{}") ?: "{}")
+        o.keys().asSequence().associate { it.toInt() to o.getString(it) }
+    } catch (e: Exception) { emptyMap() }
+    /** value = null — вернуть место в автозаполнение. */
+    fun set(c: Context, id: Int, slot: Int, value: String?) =
+        save(c, id, CircleSlots.set(get(c, id), slot, value, Cloud.renamedLocal(c)))
+
+    fun save(c: Context, id: Int, slots: Map<Int, String>) {
+        val json = JSONObject()
+        slots.forEach { (key, value) -> json.put(key.toString(), value) }
+        Cfg.p(c).edit().putString(preferenceKey(id), json.toString()).apply()
+    }
+
+    fun clear(c: Context, id: Int) = Cfg.p(c).edit().remove(preferenceKey(id)).apply()
+
+    fun resolve(c: Context, id: Int, n: Int, data: List<Gauge>): List<Gauge?> =
+        CircleSlots.resolve(get(c, id), n, data, PhoneCirclePrefs.get(c), Cloud.renamedLocal(c))
+
+}
+
+/** Размер шрифта в «Кругах»: множители к базовому размеру, настраиваются ползунками. */
+object FontCfg {
+    const val DEF_TEMP = 1.10f     // градусы +10 %
+    const val DEF_CHARGE = 0.90f   // заряд −10 %
+    fun temp(c: Context) = Cfg.p(c).getFloat("fsTemp", DEF_TEMP)
+    fun charge(c: Context) = Cfg.p(c).getFloat("fsCharge", DEF_CHARGE)
+    fun set(c: Context, temp: Float, charge: Float) {
+        Cfg.p(c).edit().putFloat("fsTemp", temp).putFloat("fsCharge", charge).apply(); WCfg.clearAll(c, "fsTemp", "fsCharge")
+    }
+}
+
+object ArcRenderer {
+    private const val BG = 0xFF1E2024.toInt()
+
+    /** Сетка кругов под размер виджета: круг фиксированного размера, число кругов — сколько влезет. */
+    class Grid(val cols: Int, val rows: Int, val padX: Float, val padY: Float, val cw: Float, val ch: Float, val d: Float)
+
+    fun grid(w: Int, h: Int, dens: Float, scale: Float): Grid {
+        // Круг не может быть больше, чем позволяют высота и ширина виджета: иначе места считались бы
+        // под крупный круг, а рисовался бы мелкий — кругов меньше, промежутки шире (ошибка 0.10–0.11 при 150 %).
+        val dia = SizeCfg.BASE_DP * dens * min(scale, SizeCfg.maxFit(w, h, dens))
+        val slotW = dia * 1.30f            // ширина места под круг (круг + зазор)
+        val slotH = dia * 1.17f            // высота места: дуга + число снизу
+        val padX = dia * 0.30f
+        val padY = dia * 0.12f
+        val cols = max(1, ((w - 2 * padX) / slotW).toInt())
+        val rows = max(1, ((h - 2 * padY) / slotH).toInt())
+        val cw = (w - 2 * padX) / cols
+        val ch = (h - 2 * padY) / rows
+        // Размер из ползунка решает, сколько кругов поместится; сами круги затем занимают всё своё место,
+        // чтобы не оставалось пустых полос сверху и снизу (в 0.14 при 160 % круг занимал полстроки).
+        return Grid(cols, rows, padX, padY, cw, ch, min(cw * 0.82f, ch * 0.86f))
+    }
+
+    fun render(c: Context, w: Int, h: Int, g: Grid, slots: List<Gauge?>, st: WSet): Bitmap {
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val cv = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val dens = c.resources.displayMetrics.density
+
+        // фон: «таблетка» для одной строки, скруглённый прямоугольник для нескольких
+        val bgA = if (st.bgOn) st.bgAlpha.coerceIn(0f, 1f) else 0f
+        val halo = BG.takeIf { bgA >= 0.999f }
+        p.color = BG; p.alpha = (bgA * 255).toInt()
+        val r = if (g.rows == 1) min(h / 2f, 40 * dens) else min(28 * dens, h * 0.14f)
+        if (bgA > 0f) cv.drawRoundRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), r, r, p)
+
+        slots.forEachIndexed { i, gg ->
+            val cx = g.padX + g.cw * (i % g.cols) + g.cw / 2
+            val cy = g.padY + g.ch * (i / g.cols) + g.ch / 2
+            GaugeArt.drawGauge(c, cv, cx, cy, g.d, gg, st.fsTemp, st.fsCharge, halo)
+        }
+        return bmp
+    }
+
+    private fun lighten(c: Int): Int {
+        val hsv = FloatArray(3); Color.colorToHSV(c, hsv); hsv[1] *= 0.75f; hsv[2] = min(1f, hsv[2] * 1.15f)
+        return Color.HSVToColor(hsv)
+    }
+}
+
+// Четыре записи в списке «Виджеты» отличаются только начальным размером: дальше виджет тянется как угодно
+class ArcReceiver2x1 : GlanceAppWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = ArcWidget() }
+class ArcReceiver2x2 : GlanceAppWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = ArcWidget() }
+class ArcReceiver4x1 : GlanceAppWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = ArcWidget() }
+class ArcReceiver4x2 : GlanceAppWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = ArcWidget() }
+/** Длинная строка в один ряд — для экрана блокировки (LockStar берёт размер из minWidth/minHeight и не даёт тянуть). */
+class ArcReceiverLine : GlanceAppWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = ArcWidget() }
+
+/** Все виджеты «Круги» (для обновления и расчёта предельного размера). */
+val arcReceivers = listOf(ArcReceiver2x1::class.java, ArcReceiver2x2::class.java, ArcReceiver4x1::class.java,
+    ArcReceiver4x2::class.java, ArcReceiverLine::class.java)
+
+/**
+ * Glance keeps compositions alive between updates. Observe the app's preferences in an active
+ * composition so a change redraws it immediately, even when Glance's own state has not changed.
+ */
+@Composable
+internal fun widgetRevision(c: Context, circleId: Int? = null): Int {
+    val prefs = Cfg.p(c)
+    return produceState(0, prefs, circleId) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == "rows" || key == "renamed" || key == PhoneCirclePrefs.KEY ||
+                (circleId == null && key == "updated") ||
+                (circleId != null && (key == Slots.preferenceKey(circleId) || WCfg.affects(circleId, key)))
+            ) value++
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        value++ // Pick up changes between the initial read and registration.
+        awaitDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.value
+}
+
+/** Request a composition for this widget if there is no active Glance session. */
+suspend fun updateCircleWidget(c: Context, id: Int) {
+    if (AppWidgetManager.getInstance(c).getAppWidgetInfo(id) == null) return
+    try {
+        ArcWidget().update(c, GlanceAppWidgetManager(c).getGlanceIdBy(id))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("CircleWidget", "Could not update widget $id", e)
+    }
+}
+
+/** Обновить все виджеты «Батарей» сразу — по номерам виджетов из системы (надёжно после обновлений). */
+suspend fun updateAllWidgets(c: Context) {
+    val awm = android.appwidget.AppWidgetManager.getInstance(c)
+    val gm = GlanceAppWidgetManager(c)
+    suspend fun upd(receiver: Class<*>, w: GlanceAppWidget) =
+        awm.getAppWidgetIds(android.content.ComponentName(c, receiver)).forEach { id ->
+            try { w.update(c, gm.getGlanceIdBy(id)) } catch (e: Exception) { }
+        }
+    upd(BatteryWidgetReceiver::class.java, BatteryWidget())
+    val arc = ArcWidget()
+    arcReceivers.forEach { upd(it, arc) }
+}

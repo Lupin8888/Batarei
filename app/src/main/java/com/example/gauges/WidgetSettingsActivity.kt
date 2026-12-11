@@ -1,0 +1,93 @@
+package com.example.gauges
+
+import android.app.Activity
+import android.appwidget.AppWidgetManager
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * Настройки одного виджета «Круги», открываются из самого виджета:
+ * долгое нажатие → «Настройки» (системное меню One UI) или касание круга → «Настройки виджета».
+ * Сверху — живой предпросмотр в размере этого виджета.
+ */
+class WidgetSettingsActivity : ComponentActivity() {
+    override fun onCreate(s: Bundle?) {
+        super.onCreate(s)
+        val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+        if (id == AppWidgetManager.INVALID_APPWIDGET_ID) { finish(); return }
+        // Для системного окна настройки: виджет остаётся на экране, даже если закрыть окно «назад».
+        setResult(Activity.RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id))
+
+        val dens = resources.displayMetrics.density
+        val opts = AppWidgetManager.getInstance(this).getAppWidgetOptions(id)
+        val wDp = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250).coerceAtLeast(40)
+        val hDp = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 50).coerceAtLeast(40)
+        val data = Store.load(this)
+
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                Surface(shape = MaterialTheme.shapes.extraLarge) {
+                    var st by remember { mutableStateOf(WCfg.of(this@WidgetSettingsActivity, id)) }
+                    var saved by remember { mutableStateOf(st) }
+                    val scope = rememberCoroutineScope()
+                    fun save(close: Boolean = false) {
+                        WCfg.save(this@WidgetSettingsActivity, id, saved, st)
+                        saved = st
+                        scope.launch {
+                            updateCircleWidget(applicationContext, id)
+                            if (close) finish()
+                        }
+                    }
+
+                    // предпросмотр: тот же рисовальщик, что и у виджета, в его текущем размере
+                    val w = max(1, (wDp * dens).toInt()); val h = max(1, (hDp * dens).toInt())
+                    val g = ArcRenderer.grid(w, h, dens, st.scale)
+                    val bmp = remember(st) {
+                        ArcRenderer.render(this@WidgetSettingsActivity, w, h, g,
+                            Slots.resolve(this@WidgetSettingsActivity, id, g.cols * g.rows, data), st)
+                    }
+
+                    Column(Modifier.padding(20.dp).widthIn(min = 300.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Настройки виджета", style = MaterialTheme.typography.titleLarge)
+                        Image(bmp.asImageBitmap(), "Предпросмотр", Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                            contentScale = ContentScale.Fit)
+                        Text("Сейчас: ${g.cols}×${g.rows}, кругов ${g.cols * g.rows}. Размер виджета ${wDp}×${hDp} dp.",
+                            style = MaterialTheme.typography.bodySmall)
+                        // те же настройки и в том же порядке, что в приложении; ползунок размера ограничен тем, что помещается
+                        val fit = SizeCfg.maxFit(w, h, dens).coerceIn(0.61f, SizeCfg.MAX)
+                        CircleControls(st, fit,
+                            if (fit < SizeCfg.MAX) "Больше ${(fit * 100).roundToInt()} % не помещается по высоте. Растяните виджет вниз — круги станут крупнее." else null,
+                            { st = it }, { st = it; save() })
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton({
+                                WCfg.reset(this@WidgetSettingsActivity, id)
+                                st = WCfg.of(this@WidgetSettingsActivity, id)
+                                saved = st
+                                scope.launch { updateCircleWidget(applicationContext, id) }
+                            }) { Text("Как в приложении") }
+                            Spacer(Modifier.weight(1f))
+                            Button({ save(close = true) }) { Text("Готово") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

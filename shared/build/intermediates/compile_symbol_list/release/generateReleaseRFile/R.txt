@@ -1,0 +1,7 @@
+int drawable ic_g_car 0x0
+int drawable ic_g_fold 0x0
+int drawable ic_g_fuel 0x0
+int drawable ic_g_headset 0x0
+int drawable ic_g_phone 0x0
+int drawable ic_g_tablet 0x0
+int drawable ic_g_watch 0x0

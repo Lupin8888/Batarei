@@ -1,0 +1,27 @@
+{
+  "rules": {
+    "app": {
+      ".read": true,
+      ".write": false
+    },
+    "cars": {
+      "geely": {
+        ".read": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nngusarov@gmail.com' || auth.token.email == 'chord8738@gmail.com')",
+        ".write": false
+      }
+    },
+    "s": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+    "g": {
+      "$group": {
+        "app": {
+          ".read": "auth != null"
+        }
+      }
+    }
+  }
+}

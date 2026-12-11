@@ -1,0 +1,20 @@
+{
+    "logs": [
+        {
+            "outputFile": "com.example.gauges.wear-mergeReleaseResources-68:/values-watch-v20/values-watch-v20.xml",
+            "map": [
+                {
+                    "source": "/root/.gradle/caches/8.14.3/transforms/9ccce67fbf4cae1c2079bb60b6978f17/transformed/appcompat-1.1.0/res/values-watch-v20/values-watch-v20.xml",
+                    "from": {
+                        "startLines": "2,5,8",
+                        "startColumns": "4,4,4",
+                        "startOffsets": "55,214,385",
+                        "endLines": "4,7,10",
+                        "endColumns": "12,12,12",
+                        "endOffsets": "209,380,553"
+                    }
+                }
+            ]
+        }
+    ]
+}

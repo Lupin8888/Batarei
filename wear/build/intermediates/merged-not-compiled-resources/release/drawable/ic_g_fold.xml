@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <!-- Z Fold «книжка анфас»: створки уходят в перспективу, экраны полупрозрачные (объём) -->
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M1.8,3.2L11.3,5.2L11.3,20.2L1.8,21.6ZM2.9,4.5L10.2,6.5L10.2,18.9L2.9,20.3Z"/>
+    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.30"
+        android:pathData="M2.9,4.5L10.2,6.5L10.2,18.9L2.9,20.3Z"/>
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M12.7,5.2L22.2,3.2L22.2,21.6L12.7,20.2ZM13.8,6.5L21.1,4.5L21.1,20.3L13.8,18.9Z"/>
+    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.44"
+        android:pathData="M13.8,6.5L21.1,4.5L21.1,20.3L13.8,18.9Z"/>
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M11.95,4.6h0.1a0.7,0.7 0 0 1 0.7,0.7v14.8a0.7,0.7 0 0 1 -0.7,0.7h-0.1a0.7,0.7 0 0 1 -0.7,-0.7V5.3a0.7,0.7 0 0 1 0.7,-0.7z"/>
+</vector>

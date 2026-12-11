@@ -1,0 +1,583 @@
+package com.example.gauges
+
+import com.example.gauges.shared.tempText
+
+import android.annotation.SuppressLint
+import android.app.*
+import android.bluetooth.BluetoothDevice
+import android.content.*
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.os.BatteryManager
+import android.os.Build
+import android.os.IBinder
+import androidx.work.*
+import com.example.gauges.shared.*
+import com.google.android.gms.wearable.*
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.database.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.tasks.await
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+// ───────── Настройки и локальный кэш ─────────
+object Cfg {
+    fun p(c: Context) = c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+    fun sourceName(c: Context) = p(c).getString("name", Build.MODEL).orEmpty().ifBlank { Build.MODEL }
+    /**
+     * Имя записи часов в базе. Если часы переименовали до 0.28 (старый узел renamed: старый ключ → новое имя),
+     * старая запись скрыта — пишем в новую, иначе видна только застывшая копия, а часы не узнают себя (0.33).
+     */
+    fun sourceWatchName(c: Context) = Renames.canon(p(c).getString("watch", "Часы").orEmpty().ifBlank { "Часы" }, Cloud.renamedLocal(c))
+    fun name(c: Context) = DeviceNames.label(Kind.PHONE, sourceName(c), Cloud.deviceNamesLocal(c))
+    fun watchName(c: Context) = DeviceNames.label(Kind.WATCH, sourceWatchName(c), Cloud.deviceNamesLocal(c))
+    fun ownerName(c: Context) = p(c).getString("ownerName", "") ?: ""
+    fun ownerKey(c: Context) = ownerName(c).takeIf { it.isNotBlank() }?.let { Owners.key(it) } ?: ""
+    fun ownerColor(c: Context) = p(c).getInt("ownerColor", Owners.palette[0])
+    /** Форма корпуса этого телефона: из настроек или по модели (Z Fold → складной). */
+    /** Выбор в настройках: "" — автоматически по модели (так же читается старое «выключено» до 0.19), иначе phone/fold/tab. */
+    fun formChoice(c: Context) = p(c).getString("form", null) ?: ""
+    /** Действующая форма корпуса для данных и иконки: "fold", "tab" или "" (обычный телефон). */
+    fun form(c: Context) = when (val f = formChoice(c)) { "" -> Form.detect(Build.MODEL); Form.PHONE -> ""; else -> f }
+}
+
+object Store {
+    fun save(c: Context, rows: List<Gauge>) =
+        Cfg.p(c).edit().putString("rows", rows.toJsonString()).putLong("updated", System.currentTimeMillis()).apply()
+    fun load(c: Context): List<Gauge> = gaugesFromJson(Cfg.p(c).getString("rows", "[]"))
+    fun updated(c: Context) = Cfg.p(c).getLong("updated", 0L)
+}
+
+// ───────── Firebase Realtime Database ─────────
+/**
+ * С 0.32 общей группы нет. У каждого человека своё пространство /s/{uid} (вход через Google): устройства, названия,
+ * владельцы, диагностика. Чужие пространства закрыты правилами базы.
+ * Geely — общий узел /cars/geely, читают Ник и Катя (правило по почте), пишет только скрипт журнала.
+ * Номер версии для автообновления — /app, открыт на чтение всем (без входа).
+ */
+object Cloud {
+    val configured get() = BuildConfig.FB_DB_URL.isNotBlank()
+    /** Приложение стояло до 0.28 — только для текста подсказки о входе. */
+    var legacyUser = false; private set
+
+    fun init(c: Context) {
+        val p = Cfg.p(c)
+        if (!p.contains("legacyChecked"))
+            p.edit().putBoolean("legacyUser", p.contains("name")).putBoolean("legacyChecked", true).apply()
+        legacyUser = p.getBoolean("legacyUser", false)
+        if (!configured || FirebaseApp.getApps(c).isNotEmpty()) return
+        FirebaseApp.initializeApp(c, FirebaseOptions.Builder()
+            .setApiKey(BuildConfig.FB_API_KEY).setApplicationId(BuildConfig.FB_APP_ID)
+            .setProjectId(BuildConfig.FB_PROJECT).setDatabaseUrl(BuildConfig.FB_DB_URL).build())
+        db().setPersistenceEnabled(true)         // работает и без сети, догоняет при подключении
+    }
+    private fun db() = FirebaseDatabase.getInstance(BuildConfig.FB_DB_URL)
+    /** Номер версии для автообновления (открыт всем). */
+    fun app(): DatabaseReference = db().getReference("app")
+    /** Общая машина (Ник и Катя). */
+    fun geely(): DatabaseReference = db().getReference("cars").child("geely")
+    /** Вошёл через Google — uid личного пространства, иначе null. */
+    fun uid(): String? = try { FirebaseAuth.getInstance().currentUser?.takeIf { !it.isAnonymous }?.uid } catch (e: Exception) { null }
+    fun email(): String? = try { FirebaseAuth.getInstance().currentUser?.takeIf { !it.isAnonymous }?.email } catch (e: Exception) { null }
+    /** Личное пространство (только после входа). */
+    fun root(): DatabaseReference? = uid()?.let { db().getReference("s").child(it) }
+    /** Можно ли обмениваться данными: только после входа через Google. */
+    fun active() = configured && uid() != null
+    private fun targets(): List<DatabaseReference> = if (configured) listOfNotNull(root()) else emptyList()
+    private fun key(n: String) = fbKey(n)
+
+    /** Вход через Google (окно выбора аккаунта). Возвращает текст ошибки или null. */
+    suspend fun signInGoogle(a: android.app.Activity): String? = try {
+        val opt = com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption.Builder(BuildConfig.WEB_CLIENT_ID).build()
+        val res = androidx.credentials.CredentialManager.create(a).getCredential(a,
+            androidx.credentials.GetCredentialRequest.Builder().addCredentialOption(opt).build())
+        val cred = res.credential
+        val type = com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+        if (cred !is androidx.credentials.CustomCredential || cred.type != type) "Неизвестный способ входа"
+        else {
+            val tok = com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.createFrom(cred.data).idToken
+            FirebaseAuth.getInstance().signInWithCredential(
+                com.google.firebase.auth.GoogleAuthProvider.getCredential(tok, null)).await()
+            null
+        }
+    } catch (e: androidx.credentials.exceptions.GetCredentialCancellationException) { "Вход отменён" }
+    catch (e: androidx.credentials.exceptions.NoCredentialException) { "На телефоне нет аккаунта Google" }
+    catch (e: Exception) { e.message ?: e.toString() }
+
+    /** Переименования из базы: старый ключ → новое название. */
+    fun renamed(s: DataSnapshot): Map<String, String> =
+        s.child("renamed").children.mapNotNull { r -> r.getValue(String::class.java)?.let { r.key!! to it } }.toMap()
+    fun renamedLocal(c: Context) = Renames.fromJson(Cfg.p(c).getString("renamed", null))
+
+    fun deviceNames(s: DataSnapshot): Map<String, String> =
+        s.child(DeviceNames.PATH).children.mapNotNull { child ->
+            val name = child.getValue(String::class.java)?.takeIf(DeviceNames::valid) ?: return@mapNotNull null
+            child.key?.let { it to name }
+        }.toMap()
+
+    fun deviceNamesLocal(c: Context) = Renames.fromJson(Cfg.p(c).getString(DeviceNames.PATH, null))
+
+    suspend fun rename(g: Gauge, name: String) {
+        require(DeviceNames.supported(g) && DeviceNames.valid(name))
+        check(active()) { "Сначала войдите через Google" }
+        targets().forEach { it.child(DeviceNames.PATH).child(DeviceNames.key(g.kind, g.stableName)).setValue(name).await() }
+    }
+
+    fun put(g: Gauge) {
+        val v = mapOf("name" to g.name, "kind" to g.kind, "pct" to g.pct, "temp" to g.temp,
+            "charging" to g.charging, "ts" to ServerValue.TIMESTAMP, "owner" to g.owner, "form" to g.form)
+        targets().forEach { it.child("devices").child(key(g.name)).setValue(v) }
+    }
+
+    /** Владелец этого телефона — в общий справочник (цвет и буква одинаковы на всех устройствах). */
+    /** Диагностика (версии, ход обновления часов) — /diag в базе, чтобы проверять без доступа к устройствам. */
+    fun diag(k: String, v: Map<String, Any?>) { try { targets().forEach { it.child("diag").child(k).setValue(v) } } catch (e: Exception) { } }
+
+    /** Диагностика по постоянному ключу телефона. */
+    fun putPhoneDiag(c: Context) = diag("phones/" + key(Cfg.sourceName(c)), mapOf("name" to Cfg.name(c), "ver" to BuildConfig.VERSION_NAME,
+        "code" to BuildConfig.VERSION_CODE, "seen" to Cfg.p(c).getInt("upCode", 0), "model" to Build.MODEL,
+        "form" to Cfg.form(c), "ts" to ServerValue.TIMESTAMP))
+
+    fun putOwner(c: Context) {
+        if (Cfg.ownerKey(c).isEmpty()) return
+        val n = Cfg.ownerName(c)
+        val v = mapOf("name" to n, "letter" to Owners.letter(n), "color" to Cfg.ownerColor(c))
+        targets().forEach { it.child("owners").child(Cfg.ownerKey(c)).setValue(v) }
+    }
+
+    fun owners(s: DataSnapshot): Map<String, Owner> = s.child("owners").children.associate { o ->
+        val n = o.child("name").getValue(String::class.java) ?: ""
+        o.key!! to Owner(o.key!!, n, o.child("letter").getValue(String::class.java) ?: Owners.letter(n),
+            o.child("color").getValue(Int::class.java) ?: Owners.palette.last())
+    }
+
+    /** geely — узел /cars/geely (отдельно от личного пространства). */
+    fun parse(s: DataSnapshot, ren: Map<String, String>, geely: DataSnapshot? = null): List<Gauge> {
+        val out = mutableListOf<Gauge>()
+        s.child("devices").children.forEach { d ->
+            if (d.key in ren) return@forEach
+            out += Gauge(d.child("name").getValue(String::class.java) ?: d.key ?: "?",
+                d.child("kind").getValue(String::class.java) ?: Kind.PHONE,
+                d.child("pct").getValue(Int::class.java) ?: 0,
+                d.child("temp").getValue(Double::class.java),
+                d.child("charging").getValue(Boolean::class.java) ?: false,
+                d.child("ts").getValue(Long::class.java) ?: 0L,
+                form = d.child("form").getValue(String::class.java) ?: "",
+                owner = d.child("owner").getValue(String::class.java) ?: "")
+        }
+        (geely ?: s.child("geely")).takeIf { it.exists() }?.let { g ->
+            g.child("charge").getValue(Int::class.java)?.let {
+                out += Gauge("Geely · заряд", Kind.CAR, it, ts = g.child("ts").getValue(Long::class.java) ?: 0L,
+                    note = g.child("src").getValue(String::class.java) ?: "")
+            }
+            g.child("fuel").getValue(Int::class.java)?.let {
+                out += Gauge("Geely · топливо", Kind.FUEL, it, ts = g.child("fuelTs").getValue(Long::class.java) ?: 0L)
+            }
+        }
+        return out
+    }
+}
+
+// ───────── Онлайн-сервис телефона ─────────
+/**
+ * Постоянно работающий сервис. Ничего не опрашивает по таймеру:
+ *  • своя батарея — системное событие ACTION_BATTERY_CHANGED, отправка при изменении;
+ *  • наушники и BT-гаджеты — событие BATTERY_LEVEL_CHANGED;
+ *  • другие устройства и Geely — подписка Firebase (push по открытому соединению);
+ *  • изменения сразу уходят в виджет, в уведомление и на часы.
+ */
+class LiveService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var me: BattState? = null
+    private var sentMe: BattState? = null
+    private var remote: List<Gauge> = emptyList()
+    private var owners: Map<String, Owner> = emptyMap()
+    private var names: Map<String, String> = emptyMap()
+    private var legacyNames: Map<String, String> = emptyMap()
+    private val bt = linkedMapOf<String, Gauge>()
+    private var listener: ValueEventListener? = null
+    private var lastRoot: DataSnapshot? = null
+    private var geelySnap: DataSnapshot? = null
+    private val extra = mutableListOf<Pair<DatabaseReference, ValueEventListener>>()
+    private var rebuildJob: Job? = null
+    private var outputJob: Job? = null
+    private val displayPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == PhoneCirclePrefs.KEY || key == StatusIcon.KEY) refreshNotification(Store.load(this))
+    }
+
+    private val repost = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { scope.launch { delay(400); refreshNotification(Store.load(c)) } }
+    }
+
+    private val battery = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val st = Battery.fromIntent(i)
+            me = st
+            Journal.onBattery(c, i)
+            Charges.sample(c, Journal.snapshot(c, "bat", i))   // отчёт о зарядке и «Критично» (0.41)
+            val prev = sentMe
+            // температура уходит на виджет сразу, как только меняется видимая цифра (0.40; раньше — шаг 1 °C от отправленной)
+            val changed = prev == null || prev.pct != st.pct || prev.charging != st.charging ||
+                tempText(prev.temp) != tempText(st.temp)
+            if (changed) {
+                sentMe = st
+                Cloud.put(Gauge(Cfg.sourceName(c), Kind.PHONE, st.pct, st.temp, st.charging, System.currentTimeMillis(),
+                    form = Cfg.form(c), owner = Cfg.ownerKey(c)))
+                rebuild()
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private val btReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val d: BluetoothDevice = (if (Build.VERSION.SDK_INT >= 33)
+                i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            else @Suppress("DEPRECATION") i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)) ?: return
+            val name = try { d.name } catch (e: SecurityException) { null } ?: d.address
+            when (i.action) {
+                BT_BATTERY -> {
+                    val lvl = i.getIntExtra(BT_BATTERY_LEVEL, -1)
+                    if (lvl in 0..100) bt[d.address] = Gauge(name, Kind.BT, lvl, ts = System.currentTimeMillis(), owner = Cfg.ownerKey(c))
+                }
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> bt.remove(d.address)
+            }
+            rebuild()
+        }
+    }
+
+    /** Экран, «Не беспокоить» (режим «Сон» Samsung), выключение телефона — в журнал замеров (0.40). */
+    private val journalEvents = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            Journal.event(c, when (i.action) {
+                Intent.ACTION_SCREEN_ON -> "scr_on"; Intent.ACTION_SCREEN_OFF -> "scr_off"
+                Intent.ACTION_SHUTDOWN -> "shutdown"; else -> "dnd"
+            })
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        startForeground(NOTIF_ID, notification("Подключаюсь…"),
+            if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0)
+        Cfg.p(this).registerOnSharedPreferenceChangeListener(displayPrefsListener)
+        names = Cloud.deviceNamesLocal(this)
+        legacyNames = Cloud.renamedLocal(this)
+        remote = Store.load(this).filter { it.kind != Kind.BT }
+        registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        registerReceiver(journalEvents, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SHUTDOWN)
+            addAction(android.app.NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+        })
+        // ток система сама не присылает: спрашиваем 5 с при зарядке, 30 с при включённом экране; во сне не будим
+        scope.launch {
+            val pm = getSystemService(android.os.PowerManager::class.java)
+            while (true) {
+                val ch = me?.charging == true || (Charges.on(this@LiveService) && Journal.snapshot(this@LiveService, "x").plug > 0)
+                delay(if (ch) 5_000 else 30_000)
+                if (me?.charging == true || pm.isInteractive) Journal.tick(this@LiveService)
+                // 0.41: ток для отчёта о зарядке — пока телефон на ЗУ (по EXTRA_PLUGGED, в том числе при удержании порога)
+                val snap = Journal.snapshot(this@LiveService, "tick")
+                if (snap.plug > 0) Charges.sample(this@LiveService, snap) else Charges.closeIfDone(this@LiveService)
+            }
+        }
+        Sheet.kick(this)   // отчёты, не ушедшие в Таблицу раньше
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(repost, IntentFilter(ACTION_REPOST), RECEIVER_NOT_EXPORTED)
+        else registerReceiver(repost, IntentFilter(ACTION_REPOST))
+        val f = IntentFilter().apply { addAction(BT_BATTERY); addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED) }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(btReceiver, f, RECEIVER_EXPORTED) else registerReceiver(btReceiver, f)
+        if (Cloud.configured) scope.launch {
+            val c = this@LiveService
+            // номер версии для автообновления — всем, даже без входа (/app открыт на чтение)
+            watch(Cloud.app()) { s ->
+                val before = Cfg.p(c).getInt("upCode", 0)
+                Updater.onInfo(c, Updater.parseApp(s))
+                if (Cfg.p(c).getInt("upCode", 0) != before) Cloud.putPhoneDiag(c)   // «видит обновление» — в диагностику
+            }
+            val myRoot = Cloud.root() ?: return@launch   // без входа: обмена нет, своё устройство видно
+            Cloud.putOwner(c)
+            Cloud.putPhoneDiag(c)
+            // Geely до первого снимка пространства, чтобы круг машины не мигал пустым (нет доступа — просто без машины)
+            try { geelySnap = withTimeout(5_000) { Cloud.geely().get().await() } } catch (e: Exception) { }
+            watch(Cloud.geely()) { s -> geelySnap = s; lastRoot?.let { apply(it) } }
+            val l = object : ValueEventListener {
+                override fun onDataChange(s: DataSnapshot) { lastRoot = s; apply(s) }
+                override fun onCancelled(e: DatabaseError) { }
+            }
+            listener = l
+            root = myRoot
+            myRoot.addValueEventListener(l)
+        }
+    }
+
+    private var root: DatabaseReference? = null
+
+    private fun watch(ref: DatabaseReference, on: (DataSnapshot) -> Unit) {
+        val l = object : ValueEventListener {
+            override fun onDataChange(s: DataSnapshot) = on(s)
+            override fun onCancelled(e: DatabaseError) { }
+        }
+        ref.addValueEventListener(l); extra += ref to l
+    }
+
+    /** Снимок пространства (или общей группы до входа) → виджеты, уведомление, часы. */
+    private fun apply(s: DataSnapshot) {
+        val c = this
+        val ren = Cloud.renamed(s)
+        val newNames = Cloud.deviceNames(s)
+        val changed = names != newNames || legacyNames != ren
+        val prefs = Cfg.p(c)
+        val oldName = Cfg.name(c)
+        prefs.edit().putString("renamed", Renames.toJson(ren))
+            .putString(DeviceNames.PATH, Renames.toJson(newNames)).apply()
+        names = newNames
+        legacyNames = ren
+        val newRemote = Cloud.parse(s, ren, geelySnap)
+        val newOwners = Cloud.owners(s)
+        val dataChanged = remote != newRemote || owners != newOwners
+        remote = newRemote
+        owners = newOwners
+        if (changed || dataChanged) rebuild(immediate = changed)
+        if (oldName != Cfg.name(c)) Cloud.putPhoneDiag(c)
+    }
+
+    override fun onStartCommand(i: Intent?, flags: Int, id: Int) = START_STICKY
+    override fun onBind(i: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        Cfg.p(this).unregisterOnSharedPreferenceChangeListener(displayPrefsListener)
+        unregisterReceiver(battery); unregisterReceiver(btReceiver); unregisterReceiver(repost); unregisterReceiver(journalEvents)
+        listener?.let { l -> root?.removeEventListener(l) }
+        extra.forEach { (r, l) -> r.removeEventListener(l) }
+        scope.cancel(); super.onDestroy()
+    }
+
+    /** Склеивает данные и обновляет виджет/уведомление/часы. Пачка событий за 300 мс → одно обновление. */
+    private fun rebuild(immediate: Boolean = false) {
+        rebuildJob?.cancel()
+        rebuildJob = scope.launch {
+            if (!immediate) delay(300)
+            val c = this@LiveService
+            val myName = Cfg.sourceName(c)
+            val rows = mutableListOf<Gauge>()
+            me?.let { rows += Gauge(myName, Kind.PHONE, it.pct, it.temp, it.charging, System.currentTimeMillis(),
+                form = Cfg.form(c), owner = Cfg.ownerKey(c)) }
+            rows += remote.filterNot { it.kind == Kind.PHONE && it.stableName == myName && me != null }
+            rows += bt.values
+            // свой владелец известен сразу, даже до ответа Firebase
+            val own = Cfg.ownerKey(c).takeIf { it.isNotEmpty() }?.let { k ->
+                mapOf(k to Owner(k, Cfg.ownerName(c), Owners.letter(Cfg.ownerName(c)), Cfg.ownerColor(c))) } ?: emptyMap()
+            val badged = Owners.applyBadges(rows.map { DeviceNames.apply(it, names) }, own + owners)
+            val sorted = badged.sortedWith(compareBy({ Kind.order.indexOf(it.kind) },
+                { if (it.kind == Kind.PHONE && it.stableName == myName) 0 else 1 }))
+            Store.save(c, sorted)
+            refreshNotification(sorted)
+            scope.launch { sendToWatch(c, sorted) }
+            outputJob?.cancel()
+            outputJob = scope.launch(Dispatchers.Default) { updateAllWidgets(c) }
+        }
+    }
+
+    private fun refreshNotification(rows: List<Gauge>) {
+        val vis = PhoneCirclePrefs.visible(this, rows).filter { it.kind != Kind.BT }
+        // Geely одной записью: «Geely ⚡47% ⛽44%» на месте первой из строк заряд/топливо (0.35)
+        val car = vis.filter { it.kind == Kind.CAR || it.kind == Kind.FUEL }
+        val carText = car.firstOrNull()?.let { first ->
+            first.name.substringBefore(" · ") + " " + car.sortedBy { if (it.kind == Kind.CAR) 0 else 1 }.joinToString(" ") { (if (it.kind == Kind.CAR) "⚡" else "⛽") + "${it.pct}%" }
+        }
+        var carDone = false
+        val text = vis.mapNotNull { g ->
+            if (g.kind == Kind.CAR || g.kind == Kind.FUEL) { if (carDone) null else { carDone = true; carText } }
+            // «ZF8 77%/28°»; без температуры — просто «77%» (0.34)
+            else "${g.name.substringBefore(" · ")} ${g.pct}%" + tempText(g.temp).let { if (it.isEmpty()) "" else "/$it" }
+        }.joinToString(" · ")
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(text))
+    }
+
+    private fun notification(text: String): Notification {
+        val nm = getSystemService(NotificationManager::class.java)
+        // 0.38: новый канал. Старый «live» был IMPORTANCE_MIN — у части телефонов Samsung такие значки
+        // не попадают в строку состояния; LOW — без звука, но значок показывается. На заблокированном экране содержимое скрыто.
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Онлайн-режим", NotificationManager.IMPORTANCE_LOW).apply {
+            setShowBadge(false); lockscreenVisibility = Notification.VISIBILITY_SECRET
+        })
+        if (nm.getNotificationChannel(OLD_CHANNEL) != null) nm.deleteNotificationChannel(OLD_CHANNEL)
+        // значок в строке состояния — данные только этого устройства, вид из настроек (0.36, 0.37)
+        return Notification.Builder(this, CHANNEL).setSmallIcon(StatusIcon.make(this, me) ?: Icon.createWithResource(this, com.example.gauges.shared.R.drawable.ic_g_phone))
+            .setContentTitle("Батареи онлайн").setContentText(text).setOngoing(true)
+            .setStyle(Notification.BigTextStyle().bigText(text))   // все устройства видны, когда уведомление раскрыто
+            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            // смахнули уведомление (Android 14+ это позволяет) — сразу возвращаем, иначе пропадает и значок у часов (0.38)
+            .setDeleteIntent(PendingIntent.getBroadcast(this, 1, Intent(ACTION_REPOST).setPackage(packageName), PendingIntent.FLAG_IMMUTABLE))
+            .build()
+    }
+
+    companion object {
+        const val NOTIF_ID = 1; const val CHANNEL = "status"; const val OLD_CHANNEL = "live"
+        const val ACTION_REPOST = "com.example.gauges.REPOST_NOTIFICATION"
+        const val BT_BATTERY = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
+        const val BT_BATTERY_LEVEL = "android.bluetooth.device.extra.BATTERY_LEVEL"
+        fun start(c: Context) = try { c.startForegroundService(Intent(c, LiveService::class.java)) } catch (e: Exception) { null }
+    }
+}
+
+/** Отправляет все индикаторы на часы (Data Layer, срочно). */
+suspend fun sendToWatch(c: Context, rows: List<Gauge>) = try {
+    val legacy = Cloud.renamedLocal(c)
+    val labels = rows.filter { it.name != it.stableName }.associate { fbKey(it.stableName) to it.name }
+    val req = PutDataMapRequest.create(Paths.ROWS).apply {
+        dataMap.putString("json", rows.toJsonString())
+        dataMap.putString("ren", Renames.toJson(legacy + labels))   // слоты часов до 0.12 используют отображаемые имена
+        dataMap.putString("identityRen", Renames.toJson(legacy))
+        dataMap.putString("watchName", Cfg.watchName(c))
+        dataMap.putString("sourceWatchName", Cfg.sourceWatchName(c))
+        dataMap.putLong("ts", System.currentTimeMillis())
+    }.asPutDataRequest().setUrgent()
+    Wearable.getDataClient(c).putDataItem(req).await(); Unit
+} catch (e: Exception) { }
+
+/** Часы → телефон: сразу пишем в Firebase, подписка вернёт это в виджет за доли секунды. */
+class WatchListenerService : WearableListenerService() {
+    override fun onDataChanged(events: DataEventBuffer) {
+        // настройка экрана, изменённая на самих часах
+        events.filter { it.dataItem.uri.path == Paths.WCFG_BACK }.forEach { e ->
+            PhoneWatchCfg.receive(this, DataMapItem.fromDataItem(e.dataItem).dataMap.getString("json"))
+        }
+        events.filter { it.dataItem.uri.path == Paths.WATCH }.forEach { e ->
+            val m = DataMapItem.fromDataItem(e.dataItem).dataMap
+            Cloud.put(Gauge(Cfg.sourceWatchName(this), Kind.WATCH, m.getInt("pct"),
+                if (m.containsKey("temp")) m.getDouble("temp") else null, m.getBoolean("charging"), m.getLong("ts"),
+                owner = Cfg.ownerKey(this)))
+            // автообновление часов: версия часов приходит вместе с зарядом (у старых часов её нет → 0)
+            val node = e.dataItem.uri.host ?: return@forEach
+            val ver = if (m.containsKey("ver")) m.getInt("ver") else 0
+            Cloud.diag("watch", mapOf("ver" to ver, "allowed" to (if (m.containsKey("allowed")) m.getBoolean("allowed") else null),
+                "upd" to (m.getString("upd") ?: ""), "phone" to Cfg.name(this), "ts" to ServerValue.TIMESTAMP,
+                "cfgTs" to (if (m.containsKey("cfgTs")) m.getLong("cfgTs") else null),
+                "scr" to (if (m.containsKey("scrDp")) m.getInt("scrDp") else null)))
+            WearPush.remember(this, node, ver)
+            Cfg.p(this).edit().putLong("wearSeen_$node", System.currentTimeMillis())
+                .putString("wearUpd_$node", m.getString("upd") ?: "").apply {
+                    if (m.containsKey("allowed")) putBoolean("wearAllowed_$node", m.getBoolean("allowed"))
+                    if (m.containsKey("cfgTs")) putLong("wearCfgTs_$node", m.getLong("cfgTs"))   // какую настройку экрана часы применили
+                    if (m.containsKey("scrDp")) putInt("wearScr_$node", m.getInt("scrDp"))       // размер экрана часов для предпросмотра
+                }.apply()
+            val app = applicationContext
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { WearPush.maybeSend(app, node, ver) }
+        }
+        LiveService.start(this)
+    }
+}
+
+/** Автозапуск после перезагрузки и обновления приложения. */
+/**
+ * После перезагрузки и после установки обновления: поднять онлайн-сервис и сразу перерисовать все виджеты
+ * новой версией. Виджеты на экране переустанавливать не нужно — система держит их по именам классов,
+ * а имена ArcReceiver2x1/2x2/4x1/4x2 и BatteryWidgetReceiver не меняются никогда.
+ */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        Journal.event(c, if (i.action == Intent.ACTION_MY_PACKAGE_REPLACED) "upd" else "boot")
+        LiveService.start(c)
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.Default).launch {
+            try { withTimeout(8_000) { updateAllWidgets(c.applicationContext) } } catch (e: Exception) { }
+            finally { pending.finish() }
+        }
+        // телефон обновился — в нём может быть новая версия для часов (передача идёт под онлайн-сервисом)
+        if (i.action == Intent.ACTION_MY_PACKAGE_REPLACED)
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { delay(5_000); WearPush.checkAll(c.applicationContext) }
+    }
+}
+
+/** Страховка: если система всё же остановила сервис — поднять его. Данные этот таймер не передаёт. */
+class WatchdogWorker(ctx: Context, p: WorkerParameters) : Worker(ctx, p) {
+    override fun doWork(): Result { LiveService.start(applicationContext); return Result.success() }
+}
+
+fun startLive(c: Context) {
+    LiveService.start(c)
+    WorkManager.getInstance(c).enqueueUniquePeriodicWork("watchdog", ExistingPeriodicWorkPolicy.KEEP,
+        PeriodicWorkRequestBuilder<WatchdogWorker>(15, TimeUnit.MINUTES).build())
+}
+
+class App : Application() {
+    override fun onCreate() { super.onCreate(); Cloud.init(this) }
+}
+
+
+/**
+ * Значок в строке состояния рядом с часами: данные только своего устройства.
+ * Система рисует значок квадратом и одним цветом. Вид выбирается в настройках (0.37):
+ * temp — «32°» (по умолчанию), both — «76%» / «32°» в две строки (0.36), pct — «76%», app — значок приложения.
+ */
+object StatusIcon {
+    const val KEY = "statusIcon"
+    const val TEMP = "temp"; const val BOTH = "both"; const val PCT = "pct"; const val APP = "app"
+    val modes = listOf(TEMP to "Температура", BOTH to "Заряд и температура", PCT to "Заряд", APP to "Значок приложения")
+    fun mode(c: Context) = Cfg.p(c).getString(KEY, TEMP) ?: TEMP
+    /** Уведомления приложения разрешены и канал не выключен — иначе значка у часов не будет (0.38). */
+    fun allowed(c: Context): Boolean {
+        val nm = c.getSystemService(NotificationManager::class.java)
+        val ch = nm.getNotificationChannel(LiveService.CHANNEL)
+        return nm.areNotificationsEnabled() && (ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE)
+    }
+
+    private const val S = 128
+    private var lastKey: String? = null
+    private var lastIcon: Icon? = null
+
+    fun make(c: Context, st: BattState?): Icon? {
+        st ?: return null
+        val m = mode(c)
+        val t = st.temp?.let { "%.0f".format(it) }
+        // строки: основной текст + маленький знак после него («°» или «%»)
+        val lines: List<Pair<String, String>> = when (m) {
+            APP -> return null
+            PCT -> listOf("${st.pct}" to "%")
+            BOTH -> listOfNotNull("${st.pct}" to "%", t?.let { it to "°" })
+            else -> t?.let { listOf(it to "°") } ?: listOf("${st.pct}" to "%")   // нет температуры — заряд
+        }
+        val key = m + lines.joinToString("|") { it.first + it.second }
+        if (key == lastKey) return lastIcon
+        lastKey = key; lastIcon = draw(lines); return lastIcon
+    }
+
+    private fun draw(lines: List<Pair<String, String>>): Icon {
+        val bmp = android.graphics.Bitmap.createBitmap(S, S, android.graphics.Bitmap.Config.ARGB_8888)
+        val cv = android.graphics.Canvas(bmp)
+        val big = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            typeface = android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD)
+        }
+        val small = android.graphics.Paint(big)
+        val one = lines.size == 1
+        // одна строка: цифры вытянуты по высоте (как часы), знак маленький сверху справа
+        big.textScaleX = if (one) 0.82f else 1f
+        val gap = 4f
+        val boxH = (S - gap * (lines.size - 1)) / lines.size
+        fun widthAt(size: Float, l: Pair<String, String>): Float {
+            big.textSize = size; small.textSize = size * (if (one) 0.5f else 0.62f)
+            return big.measureText(l.first) + small.measureText(l.second)
+        }
+        val r = android.graphics.Rect()
+        big.textSize = 100f; big.getTextBounds("0", 0, 1, r)
+        val capPer100 = r.height() / 100f
+        val size = lines.minOf { l -> minOf(100f * (S - 2) / widthAt(100f, l), boxH / capPer100) }
+        big.textSize = size; small.textSize = size * (if (one) 0.5f else 0.62f)
+        val capH = capPer100 * size
+        lines.forEachIndexed { i, (main, sign) ->
+            val w = big.measureText(main) + small.measureText(sign)
+            val x = (S - w) / 2
+            val base = (boxH + gap) * i + (boxH + capH) / 2
+            cv.drawText(main, x, base, big)
+            // в одну строку знак поднят к верху цифр, в две — стоит на строке
+            cv.drawText(sign, x + big.measureText(main), if (one) base - capH + small.textSize * 0.72f else base, small)
+        }
+        return Icon.createWithBitmap(bmp)
+    }
+}

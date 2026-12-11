@@ -60,10 +60,15 @@ object Sheet {
     } catch (e: Exception) { status(c, "нет разрешения: ${e.message ?: e}".take(140)); null }
 
     private val dt get() = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US)
+    internal fun literalLabel(value: String): String {
+        // При USER_ENTERED имена устройств и владельцев должны остаться текстом.
+        return if (value.trimStart().firstOrNull() in listOf('=', '+', '-', '@')) "'" + value else value
+    }
+
     /** Строка листа «Зарядки» — порядок столбцов как в заголовке Таблицы. */
     private fun row(r: JSONObject): JSONArray {
         fun v(k: String): Any = if (r.isNull(k)) "" else r.get(k)
-        return JSONArray(listOf(v("dev"), v("owner"), dt.format(Date(r.optLong("start"))), dt.format(Date(r.optLong("end"))),
+        return JSONArray(listOf(literalLabel(v("dev").toString()), literalLabel(v("owner").toString()), dt.format(Date(r.optLong("start"))), dt.format(Date(r.optLong("end"))),
             v("min"), v("pct0"), v("pct1"), v("mah"), v("type"), v("avgW"), v("peakW"), v("peakA"), v("tmin"), v("tmax"),
             v("hold"), v("care"), v("cal"), v("capEst"), r.optInt("cyc", -1).let { if (it < 0) "нет данных" else it }, v("ver")))
     }

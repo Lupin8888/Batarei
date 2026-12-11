@@ -3,34 +3,32 @@
 // а оттуда мгновенно на оба телефона и часы.
 // Первый запуск: выполнить setup() один раз и выдать доступы.
 
-const DB_URL = 'https://batarei-online-default-rtdb.europe-west1.firebasedatabase.app';   // адрес Realtime Database
-const GROUP  = 'cRcu0hcZ0hGGGlXQHdFziKcdEZmnpQ8A';                                 // тот же секрет, что в приложении
-
-// Журнал Geely EX5 («Расход Geely EX5: журнал поездок»)
-const JOURNAL_ID = '1wPzP1oI8QLAIu3NJek5YDNxvenJm-mKFx5g8MacM2P4';
 const TRIPS = { sheet: 'Журнал', firstRow: 5, date: 1, charge: 10, fuel: 12, time: 25 };   // A, J, L, Y
 const CHARGES = { sheet: 'Зарядки', firstRow: 4, date: 1, start: 3, dur: 4, after: 6 };   // A, C, D, F
 
 // Триггер: проверка журнала раз в минуту (ловит и ручные правки, и правки через API)
 function setup() {
-  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'pushGeely').forEach(t => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('pushGeely').timeBased().everyMinutes(1).create();
   pushGeely(true);
 }
 
 // Отправляет Geely в Firebase, только если данные изменились
 function pushGeely(force) {
-  const g = geely();
-  const json = JSON.stringify(g);
   const p = PropertiesService.getScriptProperties();
+  const db = (p.getProperty('FIREBASE_DB_URL') || '').replace(/\/+$/, '');
+  if (!/^https:\/\/[A-Za-z0-9.-]+$/.test(db)) throw new Error('Настройте FIREBASE_DB_URL');
+  const group = p.getProperty('LEGACY_GROUP');
+  const paths = group ? ['/cars/geely', '/g/' + group + '/geely'] : ['/cars/geely'];
+  const json = JSON.stringify(geely());
   if (force !== true && p.getProperty('lastGeely2') === json) return;   // lastGeely2: после перехода на /cars отправить заново
   // с 0.32 общий раздел /cars/geely (читают только Ник и Катя); старая группа — пока не обновились старые версии
-  ['/cars/geely', '/g/' + GROUP + '/geely'].forEach(path => {
-    const r = UrlFetchApp.fetch(DB_URL + path + '.json', {
+  paths.forEach(path => {
+    const r = UrlFetchApp.fetch(db + path + '.json', {
       method: 'put', contentType: 'application/json', payload: json, muteHttpExceptions: true,
       headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }
     });
-    if (r.getResponseCode() !== 200) throw new Error('Firebase ' + path + ' ' + r.getResponseCode() + ': ' + r.getContentText());
+    if (r.getResponseCode() !== 200) throw new Error('Firebase: HTTP ' + r.getResponseCode());
   });
   p.setProperty('lastGeely2', json);
 }
@@ -38,7 +36,9 @@ function pushGeely(force) {
 // Заряд: самое свежее из «Журнал» (заряд на финише) и «Зарядки» (заряд после).
 // Топливо: последняя поездка в «Журнале».
 function geely() {
-  const ss = SpreadsheetApp.openById(JOURNAL_ID);
+  const id = PropertiesService.getScriptProperties().getProperty('GEELY_JOURNAL_ID');
+  if (!id) throw new Error('Настройте GEELY_JOURNAL_ID');
+  const ss = SpreadsheetApp.openById(id);
   const res = {};
 
   const t = lastFilled(ss.getSheetByName(TRIPS.sheet), TRIPS.firstRow, TRIPS.time, TRIPS.charge);
@@ -66,8 +66,10 @@ function lastFilled(sh, firstRow, width, keyCol) {
 }
 
 function pct(s) {
-  const x = Number(String(s).replace('%', '').replace(',', '.').trim());
-  return x <= 1 ? Math.round(x * 100) : Math.round(x);
+  const text = String(s).trim();
+  const percent = text.endsWith('%');
+  const x = Number((percent ? text.slice(0, -1) : text).replace(',', '.'));
+  return Math.round(!percent && x <= 1 ? x * 100 : x);
 }
 
 // «30.10.2026» + «22:46» → миллисекунды (часовой пояс проекта Apps Script)

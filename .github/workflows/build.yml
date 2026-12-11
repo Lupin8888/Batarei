@@ -1,32 +1,50 @@
-name: Build APK
+name: Verify Android APK
 
 on:
+  pull_request:
+    branches: [main]
   push:
-    branches: [ main ]
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           java-version: '17'
-          distribution: 'temurin'
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Build Release APK
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-35' 'build-tools;34.0.0' 'build-tools;35.0.0'
+      - name: Generate an isolated CI signing key
         run: |
-          chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: batarei-release
-          path: app/build/outputs/apk/release/*.apk
+          keytool -genkeypair -keystore "$RUNNER_TEMP/batarei-ci.p12" -storetype PKCS12 \
+            -storepass android -keypass android -alias batarei-ci -keyalg RSA -validity 7 -dname 'CN=Batarei CI'
+          {
+            echo "BATAREI_KEYSTORE=$RUNNER_TEMP/batarei-ci.p12"
+            echo "BATAREI_STORE_PASSWORD=android"
+            echo "BATAREI_KEY_ALIAS=batarei-ci"
+            echo "BATAREI_KEY_PASSWORD=android"
+          } >> "$GITHUB_ENV"
+      - name: Build phone and Wear APKs and run unit tests
+        run: ./gradlew --no-daemon :app:assembleRelease :app:testReleaseUnitTest :wear:testReleaseUnitTest :shared:testReleaseUnitTest
+      - name: Test Apps Scripts with stubbed services
+        run: node --test tools/test_apps_scripts.mjs
+      - name: Verify package, versions, signatures and embedded Wear APK
+        run: |
+          phone_code=$(sed -nE 's/^        versionCode = ([0-9]+)$/\1/p' app/build.gradle.kts)
+          phone_name=$(sed -nE 's/^        versionName = "([^"]+)"$/\1/p' app/build.gradle.kts)
+          wear_code=$(sed -n 's/^wearVersionCode=//p' gradle.properties)
+          wear_name=$(sed -n 's/^wearVersionName=//p' gradle.properties)
+          python3 tools/verify_apks.py app/build/outputs/apk/release/app-release.apk \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --phone "$phone_code" "$phone_name" --wear "$wear_code" "$wear_name" \
+            --wear-apk wear/build/outputs/apk/release/wear-release.apk
+      - name: Verify offline release check
+        run: python3 tools/publish.py app/build/outputs/apk/release/app-release.apk

@@ -1,8 +1,0 @@
-com.example.gauges.shared
-drawable ic_g_car
-drawable ic_g_fold
-drawable ic_g_fuel
-drawable ic_g_headset
-drawable ic_g_phone
-drawable ic_g_tablet
-drawable ic_g_watch

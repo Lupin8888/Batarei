@@ -1,13 +1,24 @@
 import java.util.Properties
 
-val fb = Properties().apply { rootProject.file("firebase.properties").takeIf { it.exists() }?.reader(Charsets.UTF_8)?.use { load(it) } }
-fun fbq(k: String) = "\"" + (fb.getProperty(k) ?: "") + "\""
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val firebaseFile = rootProject.file("firebase.properties")
+val fb = Properties().apply {
+    if (firebaseFile.isFile) firebaseFile.reader(Charsets.UTF_8).use { load(it) }
+}
+fun fbq(key: String): String {
+    val value = fb.getProperty(key, "").trim()
+    return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r") + "\""
+}
+if (firebaseFile.isFile) {
+    require(listOf("apiKey", "appId", "projectId", "dbUrl", "webClientId").all {
+        !fb.getProperty(it).isNullOrBlank()
+    }) { "firebase.properties: заполните обязательные поля из firebase.properties.example" }
+}
+
 android {
     namespace = "com.example.gauges"
     compileSdk = 35
@@ -15,8 +26,8 @@ android {
         applicationId = "com.example.gauges"   // должен совпадать с часами (Data Layer)
         minSdk = 29
         targetSdk = 35
-        versionCode = 43
-        versionName = "0.43"
+        versionCode = 44
+        versionName = "0.44"
         buildConfigField("String", "FB_API_KEY", fbq("apiKey"))
         buildConfigField("String", "FB_APP_ID", fbq("appId"))
         buildConfigField("String", "FB_PROJECT", fbq("projectId"))
@@ -26,9 +37,13 @@ android {
         buildConfigField("int", "WEAR_CODE", project.property("wearVersionCode") as String)   // версия часов внутри телефона
     }
     signingConfigs {
-        getByName("debug") {   // общий ключ для телефона и часов: без него Data Layer не свяжет приложения
-            storeFile = rootProject.file("keystore/debug.keystore")
-            storePassword = "android"; keyAlias = "androiddebugkey"; keyPassword = "android"
+        getByName("debug") {
+            providers.environmentVariable("BATAREI_KEYSTORE").orNull?.let {
+                storeFile = rootProject.file(it)
+                storePassword = providers.environmentVariable("BATAREI_STORE_PASSWORD").get()
+                keyAlias = providers.environmentVariable("BATAREI_KEY_ALIAS").get()
+                keyPassword = providers.environmentVariable("BATAREI_KEY_PASSWORD").get()
+            }
         }
     }
     buildTypes {
@@ -44,6 +59,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(project(":shared"))
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-database")
@@ -60,11 +76,14 @@ dependencies {
 
 // Приложение часов едет внутри приложения телефона (assets/watch.apk): телефон сам обновляет часы.
 val wearAssets = layout.buildDirectory.dir("generated/wearAssets")
-val copyWearApk = tasks.register<Copy>("copyWearApk") {
+val copyWearApk = tasks.register<Sync>("copyWearApk") {
     dependsOn(":wear:assembleRelease")
     from(project(":wear").layout.buildDirectory.file("outputs/apk/release/wear-release.apk"))
     into(wearAssets)
     rename { "watch.apk" }
 }
 android.sourceSets["main"].assets.srcDir(wearAssets)
-tasks.named("preBuild") { dependsOn(copyWearApk) }
+tasks.named("preBuild") {
+    dependsOn(copyWearApk)
+    doLast { check(wearAssets.get().file("watch.apk").asFile.isFile) { "Не найден подписанный APK часов" } }
+}

@@ -14,9 +14,13 @@ android {
         versionName = project.property("wearVersionName") as String
     }
     signingConfigs {
-        getByName("debug") {   // общий ключ для телефона и часов: без него Data Layer не свяжет приложения
-            storeFile = rootProject.file("keystore/debug.keystore")
-            storePassword = "android"; keyAlias = "androiddebugkey"; keyPassword = "android"
+        getByName("debug") {
+            providers.environmentVariable("BATAREI_KEYSTORE").orNull?.let {
+                storeFile = rootProject.file(it)
+                storePassword = providers.environmentVariable("BATAREI_STORE_PASSWORD").get()
+                keyAlias = providers.environmentVariable("BATAREI_KEY_ALIAS").get()
+                keyPassword = providers.environmentVariable("BATAREI_KEY_PASSWORD").get()
+            }
         }
     }
     buildTypes {
@@ -42,4 +46,15 @@ dependencies {
     implementation("androidx.wear.protolayout:protolayout-material:1.2.1")
     implementation("androidx.wear.watchface:watchface-complications-data-source-ktx:1.2.1")
     implementation("com.google.guava:guava:33.3.1-android")
+}
+
+
+// Даже debug-сборка телефона включает release APK часов с тем же сертификатом.
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    doFirst {
+        val keystore = providers.environmentVariable("BATAREI_KEYSTORE").orNull
+        check(keystore != null && rootProject.file(keystore).isFile) {
+            "Укажите внешний файл подписи BATAREI_KEYSTORE для телефона и часов."
+        }
+    }
 }

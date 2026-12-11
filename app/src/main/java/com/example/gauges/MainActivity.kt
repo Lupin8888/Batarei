@@ -112,13 +112,14 @@ class MainActivity : ComponentActivity() {
                         var availableUpdate by remember { mutableStateOf(Updater.pending(this@MainActivity)) }
                         DisposableEffect(prefs) {
                             val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-                                if (key == "upCode") availableUpdate = Updater.pending(this@MainActivity)
+                                if (key == "upCode" || key == "upName" || key == "upUrl" || key == "upNotes") availableUpdate = Updater.pending(this@MainActivity)
                             }
                             prefs.registerOnSharedPreferenceChangeListener(listener)
                             availableUpdate = Updater.pending(this@MainActivity)
                             onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
                         }
                         var upState by remember { mutableStateOf("") }
+                        var preparingUpdate by remember { mutableStateOf(false) }
                         val upScope = rememberCoroutineScope()
                         val up = availableUpdate
                         if (up != null) Card(Modifier.fillMaxWidth()) {
@@ -127,11 +128,16 @@ class MainActivity : ComponentActivity() {
                                 if (up.notes.isNotBlank()) Text(up.notes)
                                 Button({
                                     if (Updater.ensurePermission(this@MainActivity)) upScope.launch {
-                                        upState = "Скачиваю…"
-                                        val err = Updater.install(this@MainActivity, up) { upState = "Скачиваю… $it %" }
-                                        upState = err?.let { "Ошибка: $it" } ?: "Подтвердите установку"
+                                        preparingUpdate = true
+                                        try {
+                                            upState = "Скачиваю…"
+                                            val err = Updater.install(this@MainActivity, up) { upState = "Скачиваю… $it %" }
+                                            upState = err?.let { "Ошибка: $it" } ?: "Подтвердите установку"
+                                        } finally {
+                                            preparingUpdate = false
+                                        }
                                     } else upState = "Разрешите установку и нажмите ещё раз"
-                                }, Modifier.fillMaxWidth()) { Text("Обновить") }
+                                }, Modifier.fillMaxWidth(), enabled = !preparingUpdate) { Text("Обновить") }
                                 if (upState.isNotEmpty()) Text(upState)
                             }
                         }

@@ -1,0 +1,10 @@
+.gradle/
+**/build/
+local.properties
+firebase.properties
+*.jks
+*.keystore
+*.apk
+__pycache__/
+
+.kotlin/

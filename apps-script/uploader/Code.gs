@@ -11,6 +11,11 @@ function doPost(e) {
   const props = PropertiesService.getScriptProperties();
   const token = props.getProperty('UPLOAD_TOKEN');
   if (!token || !request || request.token !== token) return out({error: 'auth'});
+  if (request.action === 'status') {
+    const configuredDb = (props.getProperty('FIREBASE_DB_URL') || '').replace(/\/+$/, '');
+    const requestedDb = typeof request.db === 'string' ? request.db.replace(/\/+$/, '') : '';
+    return out(configuredDb && configuredDb === requestedDb ? {protocol: 2} : {error: 'bad config'});
+  }
   if (request.action === 'setApp') return out(setApp(request.app, props));
   if (request.action || typeof request.name !== 'string' || typeof request.b64 !== 'string')
     return out({error: 'bad upload'});

@@ -76,9 +76,15 @@ dependencies {
 
 // Приложение часов едет внутри приложения телефона (assets/watch.apk): телефон сам обновляет часы.
 val wearAssets = layout.buildDirectory.dir("generated/wearAssets")
+val rotatedWear = providers.environmentVariable("BATAREI_ROTATED_WEAR_APK").orNull?.let { file(it) }
 val copyWearApk = tasks.register<Sync>("copyWearApk") {
-    dependsOn(":wear:assembleRelease")
-    from(project(":wear").layout.buildDirectory.file("outputs/apk/release/wear-release.apk"))
+    if (rotatedWear != null) {
+        require(rotatedWear.isFile) { "BATAREI_ROTATED_WEAR_APK: файл не найден" }
+        from(rotatedWear)
+    } else {
+        dependsOn(":wear:assembleRelease")
+        from(project(":wear").layout.buildDirectory.file("outputs/apk/release/wear-release.apk"))
+    }
     into(wearAssets)
     rename { "watch.apk" }
 }

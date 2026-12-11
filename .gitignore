@@ -8,3 +8,5 @@ firebase.properties
 __pycache__/
 
 .kotlin/
+*.p12
+*.pfx

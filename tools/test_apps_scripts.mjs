@@ -46,3 +46,18 @@ test('uploader refuses rollback and writes both paths with one request', () => {
   }]]);
   assert.equal(state.held, false);
 });
+
+test('deployment status requires the rotated token and matching Firebase target', () => {
+  const props = new Map([['UPLOAD_TOKEN', 'new-test-token'], ['FIREBASE_DB_URL', 'https://example.invalid']]);
+  const { doPost } = runInNewContext(source('uploader/Code.gs') + '\n({doPost})', {
+    PropertiesService: { getScriptProperties: () => ({ getProperty: key => props.get(key) }) },
+    ContentService: {
+      createTextOutput: text => ({ setMimeType: () => JSON.parse(text) }),
+      MimeType: { JSON: 'json' },
+    },
+  });
+  const request = (token, db) => doPost({postData: {contents: JSON.stringify({action: 'status', token, db})}});
+  assert.deepEqual(request('old-test-token', 'https://example.invalid'), {error: 'auth'});
+  assert.deepEqual(request('new-test-token', 'https://wrong.invalid'), {error: 'bad config'});
+  assert.deepEqual(request('new-test-token', 'https://example.invalid/'), {protocol: 2});
+});

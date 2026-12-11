@@ -39,8 +39,10 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Build phone and Wear APKs and run unit tests
         run: ./gradlew --no-daemon :app:assembleRelease :app:testReleaseUnitTest :wear:testReleaseUnitTest :shared:testReleaseUnitTest
-      - name: Test Apps Scripts with stubbed services
-        run: node --test tools/test_apps_scripts.mjs
+      - name: Test publishing with stubbed services
+        run: |
+          node tools/test_apps_scripts.mjs
+          python3 -m unittest discover -s tools -p 'test_publish.py'
       - name: Verify package, versions, signatures and embedded Wear APK
         run: |
           phone_code=$(sed -nE 's/^        versionCode = ([0-9]+)$/\1/p' app/build.gradle.kts)

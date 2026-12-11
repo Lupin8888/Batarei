@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import com.example.gauges.shared.ApkSigning
 import com.google.firebase.database.DataSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -191,9 +192,8 @@ object Updater {
         if (apk.packageName != c.packageName || apk.longVersionCode != code.toLong())
             return "Пакет или версия в APK не совпадают с объявлением"
         val installed = pm.getPackageInfo(c.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-        val expected = installed.signingInfo?.apkContentsSigners?.toSet().orEmpty()
-        val actual = apk.signingInfo?.apkContentsSigners?.toSet().orEmpty()
-        return if (expected.isEmpty() || expected != actual) "Подпись APK отличается от установленной" else null
+        return if (ApkSigning.isUpdateFrom(installed.signingInfo, apk.signingInfo)) null
+        else "Подпись APK несовместима с установленной версией"
     }
 
     private fun createChannel(nm: NotificationManager) {

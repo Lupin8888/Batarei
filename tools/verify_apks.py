@@ -55,6 +55,43 @@ def verify(apk, build_tools, phone_version=None, wear_version=None, expected_cer
     return phone, watch
 
 
+def check_lineage(apksigner, source, previous, current):
+    info = output(apksigner, "lineage", "--in", source, "--print-certs")
+    signers = re.split(r"(?=^Signer #\d+ in lineage certificate DN:)", info, flags=re.M)
+    by_digest = {}
+    for signer in signers:
+        digest = re.search(r"^Signer #\d+ in lineage certificate SHA-256 digest: ([0-9a-fA-F]{64})$", signer, re.M)
+        if digest:
+            by_digest[digest[1].lower()] = signer
+    if list(by_digest)[-2:] != [previous, current]:
+        raise ValueError("Цепочка APK не связывает ожидаемые прежний и новый сертификаты")
+    older = by_digest[previous]
+    for label in ("installed data", "shared UID", "permission", "rollback", "auth"):
+        expected = "true" if label == "installed data" else "false"
+        if not re.search(rf"^Has {label} capability\s*:\s*{expected}$", older, re.M):
+            raise ValueError("Полномочия прежнего сертификата выходят за рамки миграции данных")
+
+
+def verify_platforms(apksigner, apk, minimum, expected):
+    for api in sorted({minimum, 32, 33, 35}):
+        details = output(apksigner, "verify", "--print-certs", "--min-sdk-version", api, "--max-sdk-version", api, apk)
+        fingerprints = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$", details, re.M)
+        if [fingerprint.lower() for fingerprint in fingerprints] != [expected]:
+            raise ValueError(f"APK на API {api} не использует новый сертификат")
+
+
+def verify_rotation(apk, build_tools, previous, active, wear_apk=None):
+    phone, watch = verify(apk, build_tools, expected_cert=active, wear_apk=wear_apk)
+    apksigner = build_tools / "apksigner"
+    with tempfile.TemporaryDirectory() as work, ZipFile(apk) as archive:
+        embedded = Path(work) / "watch.apk"
+        embedded.write_bytes(archive.read("assets/watch.apk"))
+        for artifact, min_api in ((apk, 29), (embedded, 30)):
+            check_lineage(apksigner, artifact, previous, active)
+            verify_platforms(apksigner, artifact, min_api, active)
+    return phone, watch
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path)

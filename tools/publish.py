@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 
-from verify_apks import verify
+from verify_apks import verify, verify_rotation
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_APK_BYTES = 64 * 1024 * 1024
@@ -72,6 +72,9 @@ def publish(apk, phone, notes):
 
     code, name = phone[1:3]
     feed = config["dbUrl"].rstrip("/") + "/app.json"
+    status = object_response(uploader, {"token": token, "action": "status", "db": config["dbUrl"]})
+    if status.get("protocol") != 2:
+        raise ValueError("Загрузчик не подтвердил актуальное развёртывание и конфигурацию")
     current = object_response(feed)
     if type(current.get("code")) is not int or current["code"] >= code:
         raise ValueError("Публикуемая версия должна быть новее версии в /app")
@@ -110,13 +113,16 @@ def main():
     build_tools = args.build_tools or (Path(sdk) / "build-tools/35.0.0" if sdk else None)
     if build_tools is None:
         parser.error("Укажите --build-tools или ANDROID_HOME")
-    expected = os.environ.get("BATAREI_RELEASE_CERT_SHA256")
-    if args.publish and (not expected or not re.fullmatch(r"[a-fA-F0-9]{64}", expected)):
-        parser.error("Для --publish нужен проверенный BATAREI_RELEASE_CERT_SHA256")
+    expected = os.environ.get("BATAREI_RELEASE_CERT_SHA256", "").lower()
+    previous = os.environ.get("BATAREI_PREVIOUS_CERT_SHA256", "").lower()
+    if args.publish and (previous == expected or any(not re.fullmatch(r"[a-f0-9]{64}", v) for v in (previous, expected))):
+        parser.error("Для выпуска с ротацией нужны проверенные BATAREI_PREVIOUS_CERT_SHA256 и BATAREI_RELEASE_CERT_SHA256")
     try:
-        phone, watch = verify(args.apk, build_tools, expected_cert=expected)
         if args.publish:
+            phone, watch = verify_rotation(args.apk, build_tools, previous, expected)
             publish(args.apk, phone, args.notes)
+        else:
+            phone, watch = verify(args.apk, build_tools, expected_cert=expected or None)
         action = "Опубликован" if args.publish else "Проверен локально"
         print(f"{action} APK {phone[2]} ({phone[1]}) с Wear {watch[2]} ({watch[1]})")
     except urllib.error.HTTPError as exc:

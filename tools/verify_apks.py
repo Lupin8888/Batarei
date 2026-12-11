@@ -67,7 +67,9 @@ def check_lineage(apksigner, source, previous, current):
         raise ValueError("Цепочка APK не связывает ожидаемые прежний и новый сертификаты")
     older = by_digest[previous]
     for label in ("installed data", "shared UID", "permission", "rollback", "auth"):
-        expected = "true" if label == "installed data" else "false"
+        # Android 10 also checks this capability when the APK redeclares its
+        # AndroidX signature permission during an in-place update.
+        expected = "true" if label in {"installed data", "permission"} else "false"
         if not re.search(rf"^Has {label} capability\s*:\s*{expected}$", older, re.M):
             raise ValueError("Полномочия прежнего сертификата выходят за рамки миграции данных")
 

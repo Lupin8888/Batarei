@@ -15,8 +15,8 @@ android {
         applicationId = "com.example.gauges"   // должен совпадать с часами (Data Layer)
         minSdk = 29
         targetSdk = 35
-        versionCode = 42
-        versionName = "0.42"
+        versionCode = 43
+        versionName = "0.43"
         buildConfigField("String", "FB_API_KEY", fbq("apiKey"))
         buildConfigField("String", "FB_APP_ID", fbq("appId"))
         buildConfigField("String", "FB_PROJECT", fbq("projectId"))

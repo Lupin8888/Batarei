@@ -149,7 +149,9 @@ class MainActivity : ComponentActivity() {
                         OutlinedButton({ startActivity(Intent(this@MainActivity, DevicesActivity::class.java)) },
                             Modifier.fillMaxWidth()) { Text("Устройства: часы, гаджеты, версии ›") }
                         OutlinedButton({ startActivity(Intent(this@MainActivity, AnalyticsActivity::class.java)) },
-                            Modifier.fillMaxWidth()) { Text("Аналитика батареи: графики, ночь, отчёты ›") }
+                            Modifier.fillMaxWidth()) { Text("Аналитика батареи: устройства, графики, ночь ›") }
+                        OutlinedButton({ startActivity(Intent(this@MainActivity, DiagnosticsActivity::class.java)) },
+                            Modifier.fillMaxWidth()) { Text("Диагностика датчиков и калибровки ›") }
                         if (!Cloud.configured) Text("Firebase не настроен: обмен между телефонами выключен", color = MaterialTheme.colorScheme.error)
                         if (!configured) {
                             OutlinedTextField(name, { name = it }, label = { Text("Имя этого телефона") },

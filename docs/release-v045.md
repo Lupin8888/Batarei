@@ -100,7 +100,7 @@ Sheets: только «Зарядки» (сессии). Дашборды не п
 - Apps Script stubs + publish.py offline — по CI workflow.
 - `verify_apks` — phone 45/0.45, wear 19/0.19.
 
-Публикация в `/app` и производческие ключи — только с разрешения владельца.
+**Опубликовано 12.12.2026:** `/app` → code **45** / name **0.45**, подпись как у 0.44 (`d7912056…`). Drive APK `1MeoTVZD-eHco4PpqqePsKC313VLMWDZd` в «Батареи · обновления». Uploader: Script Properties + deployment v4; объявление через Drive + `setApp` (крупный base64 POST в macros отклоняется HTML).
 
 ## 9. Ограничения
 

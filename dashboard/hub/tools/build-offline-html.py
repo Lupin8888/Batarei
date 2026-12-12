@@ -76,10 +76,14 @@ def main() -> None:
 """
     echarts_gz = gzip.compress((ROOT / "vendor" / "echarts.min.js").read_bytes(), compresslevel=9)
     echarts_b64 = base64.b64encode(echarts_gz).decode("ascii")
-    metrics = (ROOT / "shared" / "metrics.js").read_text("utf-8")
-    demo = (ROOT / "shared" / "demo-data.js").read_text("utf-8")
-    series = (ROOT / "hub-series.js").read_text("utf-8")
-    app = (ROOT / "app.js").read_text("utf-8")
+    def esc_js(s: str) -> str:
+        # Prevent HTML parser from closing <script> on literal </script> in comments/strings.
+        return s.replace("</script>", "<\\/script>").replace("</Script>", "<\\/Script>")
+
+    metrics = esc_js((ROOT / "shared" / "metrics.js").read_text("utf-8"))
+    demo = esc_js((ROOT / "shared" / "demo-data.js").read_text("utf-8"))
+    series = esc_js((ROOT / "hub-series.js").read_text("utf-8"))
+    app = esc_js((ROOT / "app.js").read_text("utf-8"))
 
     html = f"""<!DOCTYPE html>
 <html lang="ru">

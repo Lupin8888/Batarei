@@ -13,21 +13,26 @@ import java.util.concurrent.Executors
  * Межустройственная аналитика в личном пространстве Firebase:
  * `/s/{uid}/analytics/devices/{deviceKey}/…`
  *
- * Хранится только агрегаты и сессии зарядки (не сырые тики тока) — экономия Spark-квоты и батареи.
- * Чужие UID недоступны правилами database.rules.json. Схема версионируется полем schemaVer.
- *
- * Локально остаётся полный журнал samples/charges; при просмотре чужого устройства
- * приложение читает только Firebase-сводки и список сессий.
+ * SCHEMA 2: стабильный deviceId, автосводки, компактные ряды для удалённых графиков,
+ * ночные окна, диагностика-мета, алерты, family grants.
+ * Сырые тики тока не передаются — только агрегаты (квота Spark + энергия).
  */
 object AnalyticsSync {
-    const val SCHEMA = 1
+    const val SCHEMA = 2
     private const val PATH = "analytics"
+    private const val PREF_PENDING = "analyticsPendingSids"
+    private const val PREF_ACK = "analyticsAckSids"
     private val io = Executors.newSingleThreadExecutor()
 
+    @Deprecated("Используйте DeviceIdentity.stableId", ReplaceWith("DeviceIdentity.stableId(c)"))
     fun deviceKey(name: String): String = fbKey(name)
-    fun localDeviceKey(c: Context): String = deviceKey(Cfg.sourceName(c))
 
-    /** Возможности по типу устройства — без имитации полноценной телеметрии АКБ. */
+    fun localDeviceKey(c: Context): String {
+        val id = DeviceIdentity.stableId(c)
+        DeviceIdentity.rememberAlias(c, DeviceIdentity.legacyKey(c))
+        return id
+    }
+
     fun capabilitiesFor(kind: String, hasCurrent: Boolean, hasCc: Boolean, hasEnergy: Boolean, hasTemp: Boolean, hasMv: Boolean, hasCyc: Boolean): DeviceTelemetryCapabilities {
         return when (kind) {
             Kind.WATCH -> DeviceTelemetryCapabilities(
@@ -61,6 +66,8 @@ object AnalyticsSync {
         val key = localDeviceKey(c)
         val payload = mapOf(
             "schemaVer" to SCHEMA,
+            "deviceId" to key,
+            "aliases" to DeviceIdentity.aliases(c).toList(),
             "name" to Cfg.sourceName(c),
             "label" to Cfg.name(c),
             "owner" to Cfg.ownerName(c),
@@ -69,6 +76,7 @@ object AnalyticsSync {
             "form" to Cfg.form(c),
             "model" to Build.MODEL,
             "android" to Build.VERSION.RELEASE,
+            "fingerprint" to DeviceIdentity.fingerprint(c),
             "appVer" to BuildConfig.VERSION_NAME,
             "appCode" to BuildConfig.VERSION_CODE,
             "cal" to calText,
@@ -93,6 +101,7 @@ object AnalyticsSync {
     fun publishCharge(c: Context, rep: JSONObject) {
         if (!Cloud.active()) return
         val sid = rep.optString("sid").ifBlank { return }
+        markPending(c, sid)
         val key = localDeviceKey(c)
         val payload = mutableMapOf<String, Any?>(
             "schemaVer" to SCHEMA,
@@ -124,7 +133,8 @@ object AnalyticsSync {
         if (!rep.isNull("capEst")) payload["capEst"] = rep.optInt("capEst")
         io.execute {
             try {
-                Cloud.root()?.child(PATH)?.child("devices")?.child(key)?.child("charges")?.child(sid)?.setValue(payload)
+                val ref = Cloud.root()?.child(PATH)?.child("devices")?.child(key)?.child("charges")?.child(sid)
+                ref?.setValue(payload)?.addOnSuccessListener { ack(c, sid) }
             } catch (_: Exception) { }
         }
     }
@@ -165,6 +175,206 @@ object AnalyticsSync {
                     ?.child("meta")?.child("lastSyncAt")?.setValue(ServerValue.TIMESTAMP)
             } catch (_: Exception) { }
         }
+    }
+
+    /**
+     * Компактный ряд для удалённых графиков: суточные точки (не сырые samples).
+     * Адаптивная детализация: день → до 24 точек pct/temp; иначе bucket периода.
+     */
+    fun publishSeries(c: Context, samples: List<BatterySample>, maxPoints: Int = 48) {
+        if (!Cloud.active() || samples.isEmpty()) return
+        val key = localDeviceKey(c)
+        val sorted = samples.sortedBy { it.ts }
+        val step = ((sorted.last().ts - sorted.first().ts) / maxPoints.coerceAtLeast(1)).coerceAtLeast(60_000L)
+        val points = ArrayList<Map<String, Any?>>(maxPoints)
+        var bucketStart = sorted.first().ts
+        var last: BatterySample? = null
+        var tMin = Double.POSITIVE_INFINITY
+        var tMax = Double.NEGATIVE_INFINITY
+        fun flush(endTs: Long) {
+            val s = last ?: return
+            points += mapOf(
+                "t" to endTs,
+                "pct" to s.pct,
+                "tmin" to tMin.takeIf { it.isFinite() },
+                "tmax" to tMax.takeIf { it.isFinite() },
+                "plug" to s.plugged,
+            )
+            tMin = Double.POSITIVE_INFINITY
+            tMax = Double.NEGATIVE_INFINITY
+        }
+        for (s in sorted) {
+            while (s.ts >= bucketStart + step && last != null) {
+                flush(bucketStart + step)
+                bucketStart += step
+            }
+            last = s
+            s.tempC?.let {
+                if (it < tMin) tMin = it
+                if (it > tMax) tMax = it
+            }
+        }
+        flush(sorted.last().ts)
+        val payload = mapOf(
+            "schemaVer" to SCHEMA,
+            "kind" to "dailyPctTemp",
+            "from" to sorted.first().ts,
+            "to" to sorted.last().ts,
+            "n" to points.size,
+            "points" to points.takeLast(maxPoints),
+            "updatedAt" to ServerValue.TIMESTAMP,
+        )
+        io.execute {
+            try {
+                Cloud.root()?.child(PATH)?.child("devices")?.child(key)
+                    ?.child("series")?.child("overview")?.setValue(payload)
+            } catch (_: Exception) { }
+        }
+    }
+
+    fun publishNightWindows(c: Context, windows: List<NightDrainWindow>) {
+        if (!Cloud.active() || windows.isEmpty()) return
+        val key = localDeviceKey(c)
+        val recent = windows.takeLast(14)
+        io.execute {
+            try {
+                val root = Cloud.root()?.child(PATH)?.child("devices")?.child(key)?.child("nights") ?: return@execute
+                for (w in recent) {
+                    val id = "${w.startTs}"
+                    root.child(id).setValue(
+                        mapOf(
+                            "schemaVer" to SCHEMA,
+                            "start" to w.startTs,
+                            "end" to w.endTs,
+                            "min" to w.durationMin,
+                            "pct0" to w.pct0,
+                            "pct1" to w.pct1,
+                            "rate" to w.drainPctPerHour,
+                            "mahDrop" to w.mahDrop,
+                            "deepSleep" to w.deepSleepRatio,
+                            "rating" to w.rating,
+                            "tmin" to w.tmin,
+                            "tmax" to w.tmax,
+                        ),
+                    )
+                }
+            } catch (_: Exception) { }
+        }
+    }
+
+    fun publishAlerts(c: Context, alerts: List<BaselineAlerts.Alert>) {
+        if (!Cloud.active()) return
+        val key = localDeviceKey(c)
+        io.execute {
+            try {
+                val root = Cloud.root()?.child(PATH)?.child("devices")?.child(key)?.child("alerts") ?: return@execute
+                for (a in alerts) {
+                    root.child(a.fingerprint).setValue(
+                        mapOf(
+                            "schemaVer" to SCHEMA,
+                            "level" to a.level.name,
+                            "kind" to a.kind.name,
+                            "title" to a.title,
+                            "detected" to a.detected,
+                            "comparedTo" to a.comparedTo,
+                            "deviation" to a.deviation,
+                            "durationNote" to a.durationNote,
+                            "sampleSize" to a.sampleSize,
+                            "confidence" to a.confidence.label,
+                            "actions" to a.actions,
+                            "updatedAt" to ServerValue.TIMESTAMP,
+                        ),
+                    )
+                }
+            } catch (_: Exception) { }
+        }
+    }
+
+    /**
+     * Автосинхронизация после зарядки / по расписанию UI:
+     * сводки day/week/month, ночи, компактный ряд, baseline-алерты.
+     */
+    fun autoSync(c: Context, samples: List<BatterySample>, charges: List<ChargeRecord>) {
+        if (!Cloud.active()) return
+        val app = c.applicationContext
+        io.execute {
+            try {
+                val now = System.currentTimeMillis()
+                for (period in ReportPeriod.entries) {
+                    val report = BatteryAnalytics.buildReport(
+                        period = period,
+                        nowMs = now,
+                        allSamples = samples,
+                        allCharges = charges,
+                    )
+                    publishSummary(app, report)
+                }
+                val nights = BatteryAnalytics.detectNightDrain(samples)
+                publishNightWindows(app, nights)
+                val daySamples = samples.filter { it.ts >= now - 86_400_000L }
+                publishSeries(app, if (daySamples.size >= 2) daySamples else samples.takeLast(200))
+
+                val obsHistory = buildObservations(charges, nights)
+                val latest = obsHistory.lastOrNull() ?: return@execute
+                val eval = BaselineAlerts.evaluate(obsHistory.dropLast(1), latest)
+                if (eval.alerts.isNotEmpty()) publishAlerts(app, eval.alerts)
+                Cfg.p(app).edit().putLong("analyticsLastSync", now).apply()
+            } catch (_: Exception) { }
+        }
+    }
+
+    fun buildObservations(charges: List<ChargeRecord>, nights: List<NightDrainWindow>): List<BaselineAlerts.Observation> {
+        val byDay = LinkedHashMap<Long, BaselineAlerts.Observation>()
+        fun dayKey(ts: Long) = ts / 86_400_000L
+        for (n in nights) {
+            val k = dayKey(n.endTs)
+            val prev = byDay[k]
+            byDay[k] = (prev ?: BaselineAlerts.Observation(ts = n.endTs)).copy(
+                ts = n.endTs,
+                nightDrainPctPerHour = n.drainPctPerHour,
+                restTempC = n.tmin,
+            )
+        }
+        for (ch in charges.sortedBy { it.end }) {
+            val k = dayKey(ch.end)
+            val prev = byDay[k]
+            byDay[k] = (prev ?: BaselineAlerts.Observation(ts = ch.end)).copy(
+                ts = ch.end,
+                capEstMah = ch.capEst ?: prev?.capEstMah,
+                chargeTempMaxC = ch.tmax ?: prev?.chargeTempMaxC,
+                chargeSpeedPctPerHour = ch.speedPctPerHour ?: prev?.chargeSpeedPctPerHour,
+                calStable = ch.calKnown,
+            )
+        }
+        return byDay.values.sortedBy { it.ts }
+    }
+
+    fun retryPending(c: Context) {
+        val pending = pendingSids(c) - ackSids(c)
+        if (pending.isEmpty()) return
+        // Повторная отправка идёт через Sheet.kick / следующую publishCharge с тем же sid (идемпотентно).
+        Sheet.kick(c)
+    }
+
+    private fun markPending(c: Context, sid: String) {
+        val set = pendingSids(c).toMutableSet()
+        if (set.add(sid)) Cfg.p(c).edit().putStringSet(PREF_PENDING, set).apply()
+    }
+
+    private fun ack(c: Context, sid: String) {
+        val ack = ackSids(c).toMutableSet()
+        ack.add(sid)
+        val pending = pendingSids(c).toMutableSet()
+        pending.remove(sid)
+        Cfg.p(c).edit().putStringSet(PREF_ACK, ack.takeLast(500).toSet()).putStringSet(PREF_PENDING, pending).apply()
+    }
+
+    private fun pendingSids(c: Context) = Cfg.p(c).getStringSet(PREF_PENDING, emptySet()) ?: emptySet()
+    private fun ackSids(c: Context) = Cfg.p(c).getStringSet(PREF_ACK, emptySet()) ?: emptySet()
+
+    private fun <T> Iterable<T>.takeLast(n: Int): List<T> {
+        val list = this.toList()
+        return if (list.size <= n) list else list.subList(list.size - n, list.size)
     }
 
     data class RemoteDevice(
@@ -235,5 +445,13 @@ object AnalyticsSync {
         val node = deviceSnap.child("summaries").child(period.name.lowercase())
         if (!node.exists()) return null
         return node.children.associate { it.key!! to it.value }
+    }
+
+    fun parseSeries(deviceSnap: DataSnapshot): List<Map<String, Any?>> {
+        val node = deviceSnap.child("series").child("overview").child("points")
+        if (!node.exists()) return emptyList()
+        return node.children.mapNotNull { p ->
+            p.children.associate { it.key!! to it.value }.takeIf { it.isNotEmpty() }
+        }
     }
 }

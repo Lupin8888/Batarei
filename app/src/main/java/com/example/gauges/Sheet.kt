@@ -40,16 +40,43 @@ object Sheet {
 
     fun kick(c: Context) { val app = c.applicationContext; io.execute { flush(app) } }
 
+    private const val PREF_SHEET_SIDS = "sheetSentSids"
+
+    /** Защита листа «Зарядки» от повторной записи одной сессии (sid), без смены 20-столбцовой схемы. */
+    internal fun alreadySentSid(c: Context, sid: String): Boolean {
+        if (sid.isBlank()) return false
+        return Cfg.p(c).getStringSet(PREF_SHEET_SIDS, emptySet())?.contains(sid) == true
+    }
+
+    internal fun rememberSentSids(c: Context, sids: Collection<String>) {
+        val set = (Cfg.p(c).getStringSet(PREF_SHEET_SIDS, emptySet()) ?: emptySet()).toMutableSet()
+        var changed = false
+        for (s in sids) if (s.isNotBlank() && set.add(s)) changed = true
+        if (changed) {
+            val trimmed = if (set.size > 2000) set.toList().takeLast(1500).toSet() else set
+            Cfg.p(c).edit().putStringSet(PREF_SHEET_SIDS, trimmed).apply()
+        }
+    }
+
     /** Отправить всё, что ждёт. Вызывать из фонового потока. */
     @Synchronized fun flush(c: Context) {
         if (!connected(c) || id.isBlank()) return
-        val rows = Reports.unsent(c)
-        if (rows.isEmpty()) return
+        val rows = Reports.unsent(c).filter { (_, json) ->
+            val sid = json.optString("sid")
+            !alreadySentSid(c, sid)
+        }
+        if (rows.isEmpty()) {
+            // Все «неотправленные» уже есть в sid-кэше — пометить sent, чтобы не крутить flush.
+            val stuck = Reports.unsent(c)
+            if (stuck.isNotEmpty()) Reports.markSent(c, stuck.map { it.first })
+            return
+        }
         var tok = token(c) ?: return
         var code = append(tok, rows.map { row(it.second) })
         if (code.first == 401) { try { GoogleAuthUtil.clearToken(c, tok) } catch (e: Exception) { }; tok = token(c) ?: return; code = append(tok, rows.map { row(it.second) }) }
         if (code.first in 200..299) {
             Reports.markSent(c, rows.map { it.first })
+            rememberSentSids(c, rows.map { it.second.optString("sid") })
             status(c, "отправлено ${rows.size} · " + SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date()))
         } else status(c, "ошибка ${code.first}: ${code.second}")
     }

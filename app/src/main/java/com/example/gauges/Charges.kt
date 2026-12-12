@@ -229,8 +229,10 @@ object Charges {
         val speed = ChargeMath.chargeSpeedPctPerHour(pct0, pct1, durMin)
         val capEst = ChargeMath.estimateCapacityMah(dcc, pct0, pct1)
         val devName = Cfg.sourceName(c)
+        val deviceId = DeviceIdentity.stableId(c)
         val rep = JSONObject()
-            .put("sid", "${com.example.gauges.shared.fbKey(devName)}_${s.start}")
+            .put("sid", "${deviceId}_${s.start}")
+            .put("deviceId", deviceId)
             .put("dev", devName).put("owner", Cfg.ownerName(c)).put("start", s.start).put("end", end)
             .put("min", durMin.roundToInt()).put("pct0", pct0).put("pct1", pct1).put("pctMax", s.i("pctMax", pct1))
             .put("mah", if (dcc.isNaN()) JSONObject.NULL else dcc.roundToInt())
@@ -247,7 +249,7 @@ object Charges {
             .put("calRejected", calNote.startsWith("без калибровки"))
         Reports.add(c, rep)
         AnalyticsSync.publishCharge(c, rep)
-        // Метаданные и сводка недели — для межустройственного просмотра с другого телефона.
+        // Метаданные и автосводки — межустройственный просмотр без ручного «В Таблицу».
         val snap = Journal.snapshot(c, "cal")
         AnalyticsSync.publishMeta(
             c,
@@ -258,6 +260,11 @@ object Charges {
             ),
             cal(c).text(),
         )
+        val since = System.currentTimeMillis() - 40L * 86_400_000L
+        val samples = Reports.samplesSince(c, since)
+        val charges = Reports.allCharges(c)
+        AnalyticsSync.autoSync(c, samples, charges)
+        AnalyticsSync.retryPending(c)
     }
 
     /** Бережность 0–100 по правилам концепта (штрафы за жару, холод, 100%, низкий старт, >1C, экран). */

@@ -109,10 +109,27 @@ object SensorDiagnostics {
             hasCyc = cyc != null,
         )
         val sampleMode = when {
+            CalibrationSession.load(c).active -> "Калибровочная сессия: разведка + контроль hold/Δ%/Δcc"
             plug > 0 -> "Зарядка: опрос тока ~5 с"
             Journal.on(c) -> "Экран + разведка: ток ~30 с; во сне — только события"
             else -> "Экономичный: события батареи/экрана без таймера во сне"
         }
+        val since = System.currentTimeMillis() - 14L * 86_400_000L
+        val samples = Reports.samplesSince(c, since)
+        val charges = Reports.allCharges(c)
+        val health = CalibrationHealth.analyze(
+            samples = samples,
+            charges = charges,
+            cal = cal,
+            androidFingerprint = Build.FINGERPRINT,
+            designCapacityMah = Reports.designCapacityMah(c),
+            model = Build.MODEL,
+        )
+        // Тик активной калибровочной сессии
+        if (CalibrationSession.load(c).active) {
+            CalibrationSession.tick(c, pct, cc, st, cur, dtMs = 2_000L)
+        }
+        val session = CalibrationSession.progress(c)
         return DeviceDiagnosticsSnapshot(
             capturedAt = System.currentTimeMillis(),
             deviceName = Cfg.name(c),
@@ -127,6 +144,8 @@ object SensorDiagnostics {
             sampleMode = sampleMode,
             lastSyncTs = Cfg.p(c).getLong("analyticsLastSync", 0L).takeIf { it > 0L },
             schemaVersion = AnalyticsSync.SCHEMA,
+            health = health,
+            session = session,
         )
     }
 

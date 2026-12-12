@@ -334,6 +334,8 @@ data class DeviceDiagnosticsSnapshot(
     val sampleMode: String,
     val lastSyncTs: Long?,
     val schemaVersion: Int,
+    val health: CalibrationHealth.Report? = null,
+    val session: CalibrationHealth.SessionProgress? = null,
 )
 
 object BatteryAnalytics {

@@ -1,6 +1,6 @@
 /**
  * Демо-данные Battery Intelligence (shared-v1).
- * Владельцы: Ник / Катя. Устройства как у парка (модель телефона Кати не задана).
+ * Владельцы: Ник / Катя. Устройства: Fold/S23U/Watch6 — Ник; S23U/Watch4 — Катя. Два S23U — разные deviceKey.
  * Пропуски = null. provenance обязателен.
  *
  *   <script src="../shared/demo-data.js"></script>
@@ -32,7 +32,7 @@
     {
       id: "dev_fold_a",
       deviceKey: "demo_fold_a",
-      name: "Fold",
+      name: "Fold · Ник",
       kind: "phone",
       form: "fold",
       ownerId: "owner_a",
@@ -42,8 +42,8 @@
     },
     {
       id: "dev_phone_a",
-      deviceKey: "demo_phone_a",
-      name: "S23U",
+      deviceKey: "demo_s23u_nick",
+      name: "S23U · Ник",
       kind: "phone",
       form: "",
       ownerId: "owner_a",
@@ -53,19 +53,19 @@
     },
     {
       id: "dev_phone_b",
-      deviceKey: "demo_phone_b",
-      name: "телефон Кати",
+      deviceKey: "demo_s23u_katya",
+      name: "S23U · Катя",
       kind: "phone",
       form: "",
       ownerId: "owner_b",
       passportMah: 5000,
       cal: { unit: 1, sign: 1, k: 0.87, known: true, text: "мА ×0,87" },
-      quality: { calStable: true, note: "Модель телефона в демо не задана" },
+      quality: { calStable: true, note: "Отдельное устройство; не смешивать с S23U Ника" },
     },
     {
       id: "dev_watch_a",
       deviceKey: "demo_watch_a",
-      name: "Galaxy Watch 6",
+      name: "Galaxy Watch 6 · Ник",
       kind: "watch",
       form: "",
       ownerId: "owner_a",
@@ -76,7 +76,7 @@
     {
       id: "dev_watch_b",
       deviceKey: "demo_watch_b",
-      name: "Galaxy Watch 4",
+      name: "Galaxy Watch 4 · Катя",
       kind: "watch",
       form: "",
       ownerId: "owner_b",
@@ -487,7 +487,7 @@
 
   const liveGauges = [
     { deviceId: "dev_fold_a", pct: 76, tempC: 31.2, charging: false, ts: "2026-12-12T15:40:00+03:00" },
-    { deviceId: "dev_phone_a", pct: 67, tempC: 29.8, charging: false, ts: "2026-12-12T15:41:00+03:00" },
+    { deviceId: "dev_phone_a", pct: 66, tempC: 29.8, charging: false, ts: "2026-12-12T15:41:00+03:00" },
     { deviceId: "dev_phone_b", pct: 71, tempC: 32.0, charging: true, ts: "2026-12-12T15:39:00+03:00" },
     { deviceId: "dev_watch_a", pct: 48, tempC: null, charging: false, ts: "2026-12-12T15:20:00+03:00" },
     { deviceId: "dev_watch_b", pct: 52, tempC: null, charging: false, ts: "2026-12-12T15:18:00+03:00" },

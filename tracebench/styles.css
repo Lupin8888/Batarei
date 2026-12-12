@@ -219,7 +219,68 @@ body {
   font-weight: 600;
   letter-spacing: -0.01em;
 }
+.canvas-heading { min-width: 0; flex: 1; }
 .muted { color: var(--muted); margin: 2px 0 0; font-size: 12px; }
+.canvas-scope {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--text);
+  font-family: var(--mono);
+  line-height: 1.45;
+}
+.device-focus {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+.device-focus[hidden] { display: none !important; }
+.device-focus .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--touch);
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel, #151b24);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.device-focus .chip.active {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--accent-dim);
+}
+.device-focus .swatch {
+  width: 8px; height: 8px; border-radius: 50%; flex: none;
+}
+.trend-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--mono);
+  line-height: 1.35;
+}
+.trend-legend .tl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.trend-legend .sw {
+  width: 18px; height: 0; border-top: 2px solid currentColor; flex: none;
+}
+.trend-legend .sw.dashed { border-top-style: dashed; }
+.trend-legend .sw.dotted { border-top-style: dotted; }
+.trend-legend .sw.gap {
+  width: 18px; height: 8px; border: 0;
+  background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 6px);
+  opacity: 0.55;
+}
 
 .kind-legend {
   display: flex;

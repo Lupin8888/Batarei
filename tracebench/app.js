@@ -61,6 +61,37 @@
     return D.devices.find((d) => d.id === id);
   }
 
+  function ownerById(id) {
+    return D.owners.find((o) => o.id === id);
+  }
+
+  function deviceLabel(id) {
+    const d = deviceById(id);
+    return d ? d.name : id || "—";
+  }
+
+  function periodLabel() {
+    if (state.period === "3d") return "последние 3 дня";
+    if (state.period === "7d") return "последние 7 дней";
+    return "весь демо-срез";
+  }
+
+  function scopeDeviceText() {
+    if (state.deviceId !== "all") return deviceLabel(state.deviceId);
+    if (state.ownerId !== "all") {
+      const o = ownerById(state.ownerId);
+      return "все устройства · " + (o ? o.name : state.ownerId);
+    }
+    return "все устройства · все владельцы";
+  }
+
+  const DEVICE_COLORS = ["#6aa8c4", "#d4893a", "#3f9d78", "#9b7bb8", "#c9a227", "#c45f5f"];
+
+  function colorForDevice(deviceId) {
+    const idx = Math.max(0, D.devices.findIndex((d) => d.id === deviceId));
+    return DEVICE_COLORS[idx % DEVICE_COLORS.length];
+  }
+
   function inPeriod(iso) {
     if (state.period === "all") return true;
     const t = parseTs(iso);
@@ -118,17 +149,20 @@
   }
 
   function seriesFromSessions(sessions, field) {
+    const multi = state.deviceId === "all";
     return sessions
       .slice()
       .sort((a, b) => parseTs(a.start) - parseTs(b.start))
       .map((s) => {
         const v = s[field];
+        const when = new Date(s.start).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
         return {
           t: parseTs(s.start),
-          label: new Date(s.start).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }),
+          label: multi ? when + " · " + deviceLabel(s.deviceId) : when,
           value: v == null ? null : v,
           id: s.id,
           deviceId: s.deviceId,
+          deviceName: deviceLabel(s.deviceId),
           type: s.type,
           hold: !!s.hold,
         };
@@ -161,8 +195,15 @@
 
   function buildPrimarySeries() {
     const opt = metricOpt();
+    const scope = scopeDeviceText();
     if (opt.source === "night" || state.scenario === "drain") {
-      return { kind: opt.kind || "calc", unit: opt.unit, points: seriesFromNight(filteredNight()), title: "Ночной расход" };
+      return {
+        kind: opt.kind || "calc",
+        unit: opt.unit,
+        points: seriesFromNight(filteredNight()),
+        title: "Ночной расход",
+        chartTitle: "Ночной расход · " + scope,
+      };
     }
     if (state.scenario === "temp") {
       return {
@@ -171,16 +212,23 @@
         points: D.temperatureSeries
           .filter((r) => {
             if (state.deviceId !== "all" && r.deviceId !== state.deviceId) return false;
+            if (state.ownerId !== "all") {
+              const d = deviceById(r.deviceId);
+              if (!d || d.ownerId !== state.ownerId) return false;
+            }
             return true;
           })
           .map((r) => ({
             t: parseTs(r.ts),
-            label: new Date(r.ts).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }),
+            label: new Date(r.ts).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
+              + (state.deviceId === "all" ? " · " + deviceLabel(r.deviceId) : ""),
             value: r.tC,
             id: r.ts,
             deviceId: r.deviceId,
+            deviceName: deviceLabel(r.deviceId),
           })),
         title: "Температура",
+        chartTitle: "Температура · " + scope,
       };
     }
     if (state.scenario === "health") {
@@ -189,6 +237,8 @@
         unit: "мАч",
         points: seriesFromSessions(filteredSessions(), "capEst"),
         title: "capEst (оценка)",
+        chartTitle: "capEst · " + scope,
+        splitByDevice: state.deviceId === "all",
       };
     }
     if (state.scenario === "chargers") {
@@ -197,6 +247,21 @@
         unit: "Вт",
         points: seriesFromSessions(filteredSessions(), "avgW"),
         title: "Мощность по сессиям",
+        chartTitle: "Зарядные · ср. Вт · " + scope,
+        splitByDevice: state.deviceId === "all",
+      };
+    }
+    if (state.scenario === "charge") {
+      const field = opt.source === "night" ? "avgW" : opt.field;
+      const unit = opt.source === "night" ? "Вт" : opt.unit;
+      return {
+        kind: opt.kind,
+        unit,
+        points: seriesFromSessions(filteredSessions(), field),
+        title: opt.label,
+        chartTitle: "Зарядка · " + opt.label + (unit ? ", " + unit : "") + " · " + scope,
+        splitByDevice: state.deviceId === "all",
+        metricLabel: opt.label,
       };
     }
     return {
@@ -204,6 +269,8 @@
       unit: opt.unit,
       points: seriesFromSessions(filteredSessions(), opt.field),
       title: opt.label,
+      chartTitle: opt.label + (opt.unit ? ", " + opt.unit : "") + " · " + scope,
+      splitByDevice: state.deviceId === "all" && (state.scenario === "overview" || state.scenario === "compare"),
     };
   }
 
@@ -245,28 +312,51 @@
     const bl = baseMetric ? baselineFor(state.deviceId, baseMetric) : null;
 
     const series = [];
+    const chartType = state.scenario === "chargers" ? "bar" : "line";
     if (state.seriesOn.primary) {
-      series.push({
-        name: primary.title,
-        type: state.scenario === "chargers" ? "bar" : "line",
-        data: ys,
-        connectNulls: false,
-        showSymbol: true,
-        symbolSize: 7,
-        lineStyle: { width: 2, color: "#6aa8c4" },
-        itemStyle: { color: "#6aa8c4" },
-        areaStyle: state.scenario === "overview" ? { color: "rgba(106,168,196,0.08)" } : undefined,
-        markArea: bl
-          ? {
-              itemStyle: { color: "rgba(63,157,120,0.08)" },
-              data: [[{ yAxis: bl.normalBand.low }, { yAxis: bl.normalBand.high }]],
-            }
-          : undefined,
-      });
+      if (primary.splitByDevice) {
+        const ids = [];
+        primary.points.forEach((p) => {
+          if (p.deviceId && ids.indexOf(p.deviceId) < 0) ids.push(p.deviceId);
+        });
+        ids.forEach((id) => {
+          const name = deviceLabel(id);
+          const color = colorForDevice(id);
+          series.push({
+            name: name,
+            type: chartType,
+            data: primary.points.map((p) => (p.deviceId === id ? p.value : null)),
+            connectNulls: false,
+            showSymbol: true,
+            symbolSize: 7,
+            lineStyle: { width: 2, color },
+            itemStyle: { color },
+          });
+        });
+      } else {
+        const color = state.deviceId !== "all" ? colorForDevice(state.deviceId) : "#6aa8c4";
+        series.push({
+          name: state.deviceId !== "all" ? deviceLabel(state.deviceId) : primary.title,
+          type: chartType,
+          data: ys,
+          connectNulls: false,
+          showSymbol: true,
+          symbolSize: 7,
+          lineStyle: { width: 2, color },
+          itemStyle: { color },
+          areaStyle: state.scenario === "overview" ? { color: "rgba(106,168,196,0.08)" } : undefined,
+          markArea: bl
+            ? {
+                itemStyle: { color: "rgba(63,157,120,0.08)" },
+                data: [[{ yAxis: bl.normalBand.low }, { yAxis: bl.normalBand.high }]],
+              }
+            : undefined,
+        });
+      }
     }
     if (state.seriesOn.baseline && bl && bl.longTerm.median != null) {
       series.push({
-        name: "baseline",
+        name: "baseline (норма)",
         type: "line",
         data: xs.map(() => bl.longTerm.median),
         symbol: "none",
@@ -281,7 +371,7 @@
       });
       if (state.seriesOn.compare) {
         series.push({
-          name: "период A (сдвиг)",
+          name: "сравнение периодов",
           type: "line",
           data: shifted,
           connectNulls: false,
@@ -293,7 +383,7 @@
     const wi = whatIfOverlay(primary.points);
     if (state.whatIf && wi && state.seriesOn.scenario) {
       series.push({
-        name: "что если",
+        name: "что если (сценарий)",
         type: "line",
         data: wi,
         connectNulls: false,
@@ -404,25 +494,37 @@
         backgroundColor: "transparent",
         animationDuration: 280,
         textStyle: { fontFamily: "IBM Plex Sans, sans-serif", color: "#8a95a6" },
-        legend: { show: false },
+        legend: {
+          show: series.length > 1,
+          top: 0,
+          textStyle: { color: "#8a95a6", fontSize: 11 },
+          type: "scroll",
+        },
         tooltip: {
           trigger: "axis",
           backgroundColor: "#151b24",
           borderColor: "#243041",
           textStyle: { color: "#e8eef6", fontSize: 12 },
           formatter(params) {
-            const i = params[0].dataIndex;
+            const list = Array.isArray(params) ? params : [params];
+            const i = list[0].dataIndex;
             const pt = primary.points[i];
-            const lines = [`<div style="font-family:IBM Plex Mono,monospace;font-size:11px;color:#8a95a6">${pt ? pt.label : ""} · ${primary.kind}</div>`];
-            params.forEach((p) => {
-              const val = p.data == null ? "пропуск" : fmt(p.data) + (primary.unit ? " " + primary.unit : "");
+            const head = pt
+              ? `${pt.deviceName || deviceLabel(pt.deviceId) || ""} · ${pt.label} · ${primary.kind}`
+              : String(list[0].axisValueLabel || "");
+            const lines = [`<div style="font-family:IBM Plex Mono,monospace;font-size:11px;color:#8a95a6">${head}</div>`];
+            list.forEach((p) => {
+              if (p.data == null && primary.splitByDevice) return;
+              const val = p.data == null ? "пропуск (gap ≠ 0)" : fmt(p.data) + (primary.unit ? " " + primary.unit : "");
               lines.push(`${p.marker} ${p.seriesName}: <b>${val}</b>`);
             });
-            if (pt && pt.gap) lines.push("<i>gap ≠ 0</i>");
+            if (pt && pt.hold) lines.push("<span style='color:#8a95a6'>режим: hold</span>");
+            if (pt && pt.type) lines.push(`<span style='color:#8a95a6'>ЗУ: ${pt.type}</span>`);
+            if (pt && pt.gap) lines.push("<i>разрыв линии = gap, не ноль</i>");
             return lines.join("<br/>");
           },
         },
-        grid: { left: 44, right: 14, top: 24, bottom: 52 },
+        grid: { left: 48, right: 14, top: series.length > 1 ? 36 : 24, bottom: 52 },
         xAxis: {
           type: "category",
           data: xs,
@@ -435,7 +537,7 @@
           scale: true,
           axisLabel: { color: "#5d6878", fontSize: 10 },
           splitLine: { lineStyle: { color: "#1a2330" } },
-          name: primary.unit,
+          name: primary.unit ? primary.unit : "",
           nameTextStyle: { color: "#5d6878", fontSize: 10, padding: [0, 0, 0, 8] },
         },
         dataZoom: [
@@ -530,22 +632,100 @@
       .join("");
   }
 
-  function canvasCopy() {
+  function canvasCopy(primary) {
     const sc = SCENARIOS.find((s) => s.id === state.scenario);
-    $("canvas-title").textContent = sc ? sc.label : state.scenario;
+    const opt = metricOpt();
+    const title = (primary && primary.chartTitle) || (sc ? sc.label : state.scenario);
+    $("canvas-title").textContent = title;
     const bits = [];
-    if (state.compare) bits.push("сравнение периодов");
-    if (state.whatIf) bits.push("режим Σ? активен");
-    bits.push("пропуски = gaps");
+    bits.push("единицы: " + (primary && primary.unit ? primary.unit : opt.unit || "—"));
+    bits.push("период: " + periodLabel());
+    if (state.compare || state.scenario === "compare") bits.push("включён сдвиг периодов");
+    if (state.whatIf) bits.push("Σ? сценарий активен");
+    bits.push("пропуски на графике = gaps (не ноль)");
     $("canvas-subtitle").textContent = bits.join(" · ");
+    const scope = $("canvas-scope");
+    if (scope) {
+      scope.textContent =
+        "фокус: " + scopeDeviceText()
+        + " · метрика: " + opt.label
+        + (state.scenario === "charge" ? " · сессии зарядки после фильтров" : "");
+    }
+  }
+
+  function renderDeviceFocus() {
+    const wrap = $("device-focus");
+    if (!wrap) return;
+    const show = state.scenario === "charge" || state.scenario === "chargers" || state.scenario === "health";
+    wrap.hidden = !show;
+    if (!show) return;
+    const devices = D.devices.filter((d) => state.ownerId === "all" || d.ownerId === state.ownerId);
+    const chips = [
+      { id: "all", name: "Все устройства", color: "#6aa8c4" },
+      ...devices.map((d) => ({ id: d.id, name: d.name, color: ownerById(d.ownerId)?.color || colorForDevice(d.id) })),
+    ];
+    wrap.innerHTML = chips
+      .map(
+        (c) => `<button type="button" class="chip ${state.deviceId === c.id ? "active" : ""}" data-device="${c.id}">
+          <span class="swatch" style="background:${c.color}"></span>${c.name}</button>`
+      )
+      .join("");
+    wrap.querySelectorAll("button[data-device]").forEach((btn) => {
+      btn.onclick = () => {
+        state.deviceId = btn.getAttribute("data-device");
+        renderAll();
+      };
+    });
+  }
+
+  function renderTrendLegend(primary) {
+    const box = $("trend-legend");
+    if (!box) return;
+    const items = [];
+    if (primary && primary.splitByDevice && state.seriesOn.primary) {
+      const seen = {};
+      (primary.points || []).forEach((p) => {
+        if (!p.deviceId || seen[p.deviceId]) return;
+        seen[p.deviceId] = true;
+        items.push({
+          cls: "sw",
+          color: colorForDevice(p.deviceId),
+          text: (p.deviceName || deviceLabel(p.deviceId)) + " — факт по устройству",
+        });
+      });
+    } else if (state.seriesOn.primary) {
+      items.push({
+        cls: "sw",
+        color: state.deviceId !== "all" ? colorForDevice(state.deviceId) : "#6aa8c4",
+        text: (state.deviceId !== "all" ? deviceLabel(state.deviceId) : "ряд") + " — факт / расчёт по фильтру",
+      });
+    }
+    if (state.seriesOn.baseline) {
+      items.push({ cls: "sw dashed", color: "#3f9d78", text: "baseline — медиана нормы (не цель зарядки)" });
+    }
+    if (state.seriesOn.compare && (state.compare || state.scenario === "compare")) {
+      items.push({ cls: "sw", color: "#8f9bb3", text: "сравнение — сдвиг окна периода (стрелка Cmp)" });
+    }
+    if (state.whatIf && state.seriesOn.scenario) {
+      items.push({ cls: "sw dotted", color: "#9b7bb8", text: "что если — гипотеза Σ?, не факт" });
+    }
+    items.push({ cls: "sw gap", color: "#8a95a6", text: "разрыв / пустая точка = пропуск данных (gap), не 0" });
+    if (state.scenario === "charge") {
+      items.push({ cls: "sw", color: "#d4893a", text: "выше по оси = больше " + ((primary && primary.unit) || "Вт") + " / метрики" });
+    }
+    box.innerHTML = items
+      .map((it) => `<span class="tl" style="color:${it.color}"><span class="${it.cls}" style="border-color:${it.color};color:${it.color}"></span>${it.text}</span>`)
+      .join("");
   }
 
   function renderAll() {
     renderScenarioRail();
     renderFilterStrip();
     renderSeriesToggles();
-    canvasCopy();
+    renderDeviceFocus();
     const primary = renderChart();
+    canvasCopy(primary);
+    renderTrendLegend(primary);
     renderReadout(primary);
     $("btn-compare").setAttribute("aria-pressed", String(state.compare || state.scenario === "compare"));
     $("btn-whatif").setAttribute("aria-pressed", String(state.whatIf));

@@ -105,22 +105,17 @@ object Sheet {
     internal fun summaryRow(dev: String, owner: String, report: PeriodReport, nowMs: Long = System.currentTimeMillis()): JSONArray =
         JSONArray(summaryValues(dev, owner, report, nowMs))
 
-    /** Выгрузка сводного отчёта в лист «Сводка» (по кнопке в экране аналитики). */
+    /**
+     * Сводный отчёт периода.
+     * Производственная таблица содержит дашборд «Сводка_и_прогноз» (не лог строк) —
+     * поэтому сводка уходит в Firebase `/s/{uid}/analytics` для межустройственного просмотра.
+     * Сессии по-прежнему дописываются только в лист «Зарядки».
+     */
     fun pushSummary(c: Context, report: PeriodReport): String {
-        if (!connected(c) || id.isBlank()) return "Таблица не подключена"
-        var tok = token(c) ?: return status(c).ifEmpty { "Нет разрешения на Google Таблицу" }
-        val payload = listOf(summaryRow(Cfg.sourceName(c), Cfg.ownerName(c), report))
-        var res = appendToSheet(tok, "'Сводка'!A1", payload)
-        if (res.first == 401) {
-            try { GoogleAuthUtil.clearToken(c, tok) } catch (_: Exception) { }
-            tok = token(c) ?: return "Нет разрешения на Google Таблицу"
-            res = appendToSheet(tok, "'Сводка'!A1", payload)
-        }
-        return if (res.first in 200..299) {
-            "Сводка (${report.period.label}) отправлена в лист «Сводка»"
-        } else {
-            "Ошибка ${res.first}: ${res.second}"
-        }
+        AnalyticsSync.publishSummary(c, report)
+        Cfg.p(c).edit().putLong("analyticsLastSync", System.currentTimeMillis()).apply()
+        val fb = if (Cloud.active()) "Firebase ✓" else "Firebase: войдите через Google"
+        return "Сводка (${report.period.label}) · $fb · лист «Зарядки» без изменений (дашборд «Сводка_и_прогноз» не перезаписывается)"
     }
 
     private fun append(tok: String, rows: List<JSONArray>): Pair<Int, String> =

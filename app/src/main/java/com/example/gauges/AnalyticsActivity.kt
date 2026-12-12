@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import com.example.gauges.shared.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -41,6 +42,8 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
 private enum class BarMetric(val label: String, val unit: String) {
     CHARGED_MAH("Заряд", "мАч"),
@@ -74,32 +77,76 @@ class AnalyticsActivity : ComponentActivity() {
         var showDesignDialog by remember { mutableStateOf(false) }
         var samples by remember { mutableStateOf<List<BatterySample>>(emptyList()) }
         var report by remember { mutableStateOf<PeriodReport?>(null) }
+        var remoteCharges by remember { mutableStateOf<List<ChargeRecord>>(emptyList()) }
+        var remoteDevices by remember { mutableStateOf<List<AnalyticsSync.RemoteDevice>>(emptyList()) }
+        var selectedDeviceKey by remember { mutableStateOf("local") }
+        var remoteMeta by remember { mutableStateOf<AnalyticsSync.RemoteDevice?>(null) }
+        var remoteSummary by remember { mutableStateOf<Map<String, Any?>?>(null) }
         var loading by remember { mutableStateOf(true) }
         var actionMsg by remember { mutableStateOf("") }
         var cal by remember { mutableStateOf(Charges.cal(c)) }
         var refreshToken by remember { mutableIntStateOf(0) }
+        val isLocal = selectedDeviceKey == "local"
 
-        LaunchedEffect(period, designCap, refreshToken) {
+        LaunchedEffect(period, designCap, refreshToken, selectedDeviceKey) {
             loading = true
             val now = System.currentTimeMillis()
             val since = now - period.days.toLong() * 24L * 3_600_000L
-            val loaded = withContext(Dispatchers.IO) {
-                val s = Reports.samplesSince(c, since)
-                val allCharges = Reports.allCharges(c)
-                val hwCycles = Reports.latestMeasuredCycles(c)
-                val r = BatteryAnalytics.buildReport(
-                    period = period,
-                    nowMs = now,
-                    allSamples = s,
-                    allCharges = allCharges,
-                    measuredHardwareCycles = hwCycles,
-                    designCapacityMah = designCap,
-                )
-                s to r
+            if (isLocal) {
+                val loaded = withContext(Dispatchers.IO) {
+                    val s = Reports.samplesSince(c, since)
+                    val allCharges = Reports.allCharges(c)
+                    val hwCycles = Reports.latestMeasuredCycles(c)
+                    val r = BatteryAnalytics.buildReport(
+                        period = period,
+                        nowMs = now,
+                        allSamples = s,
+                        allCharges = allCharges,
+                        measuredHardwareCycles = hwCycles,
+                        designCapacityMah = designCap,
+                    )
+                    Triple(s, r, allCharges)
+                }
+                samples = loaded.first
+                report = loaded.second
+                remoteCharges = emptyList()
+                remoteMeta = null
+                remoteSummary = null
+                cal = Charges.cal(c)
+            } else {
+                val remote = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val root = Cloud.root()?.get()?.await()
+                        val devices = root?.let { AnalyticsSync.parseDevices(it) }.orEmpty()
+                        val snap = root?.child("analytics")?.child("devices")?.child(selectedDeviceKey)
+                        val charges = snap?.let { AnalyticsSync.parseCharges(it) }.orEmpty()
+                        val summary = snap?.let { AnalyticsSync.parseSummary(it, period) }
+                        val meta = devices.find { it.key == selectedDeviceKey }
+                        val r = BatteryAnalytics.buildReport(
+                            period = period,
+                            nowMs = now,
+                            allSamples = emptyList(),
+                            allCharges = charges,
+                            measuredHardwareCycles = meta?.let { null },
+                            designCapacityMah = null,
+                        )
+                        Quad(devices, charges, summary, meta to r)
+                    }.getOrNull()
+                }
+                remoteDevices = remote?.a.orEmpty()
+                remoteCharges = remote?.b.orEmpty()
+                remoteSummary = remote?.c
+                remoteMeta = remote?.d?.first
+                report = remote?.d?.second
+                samples = emptyList()
             }
-            samples = loaded.first
-            report = loaded.second
-            cal = Charges.cal(c)
+            if (remoteDevices.isEmpty() && Cloud.active()) {
+                remoteDevices = withContext(Dispatchers.IO) {
+                    runCatching {
+                        Cloud.root()?.get()?.await()?.let { AnalyticsSync.parseDevices(it) }.orEmpty()
+                    }.getOrDefault(emptyList())
+                }
+            }
             loading = false
         }
 
@@ -155,8 +202,51 @@ class AnalyticsActivity : ComponentActivity() {
                 Spacer(Modifier.weight(1f))
                 TextButton({ refreshToken++ }) { Text("Обновить") }
             }
-            Text("Аналитика · ${Cfg.name(c)}", style = MaterialTheme.typography.titleLarge)
+            Text(
+                if (isLocal) "Аналитика · ${Cfg.name(c)}"
+                else "Аналитика · ${remoteMeta?.label ?: selectedDeviceKey}",
+                style = MaterialTheme.typography.titleLarge,
+            )
             OriginLegend()
+
+            Text("Устройство", style = MaterialTheme.typography.titleSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                FilterChip(
+                    selected = isLocal,
+                    onClick = { selectedDeviceKey = "local" },
+                    label = { Text("Этот телефон") },
+                )
+                remoteDevices.filter { it.key != AnalyticsSync.localDeviceKey(c) }.forEach { d ->
+                    FilterChip(
+                        selected = selectedDeviceKey == d.key,
+                        onClick = { selectedDeviceKey = d.key },
+                        label = { Text(d.label.ifBlank { d.name }) },
+                    )
+                }
+            }
+            if (!Cloud.active()) {
+                Text(
+                    "Войдите через Google, чтобы видеть аналитику других своих устройств.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (!isLocal) {
+                val sync = remoteMeta?.lastSyncAt?.let {
+                    SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(it))
+                } ?: "нет"
+                Text(
+                    "Удалённое устройство · последняя синхронизация: $sync · ${remoteMeta?.cal ?: ""}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (remoteMeta != null && !remoteMeta!!.caps.hasCurrent) {
+                    Text(
+                        "Для этого типа доступен только % (и связанные поля). Ток, ёмкость и SOH не имитируются.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ReportPeriod.entries.forEach { p ->
@@ -373,37 +463,75 @@ class AnalyticsActivity : ComponentActivity() {
                                 )
                             }
                         }
-                        OutlinedButton({ showDesignDialog = true }, Modifier.fillMaxWidth()) {
+                        if (isLocal) {
+                            OutlinedButton({ showDesignDialog = true }, Modifier.fillMaxWidth()) {
+                                Text(
+                                    if (designCap != null) "Паспортная ёмкость: $designCap мАч (изменить)"
+                                    else "Задать паспортную ёмкость (мАч)"
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!isLocal && remoteCharges.isNotEmpty()) {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Зарядки с другого устройства", style = MaterialTheme.typography.titleMedium)
+                            remoteCharges.take(12).forEach { ch ->
+                                Text(
+                                    "${SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(ch.start))} · " +
+                                        "${ch.pct0}→${ch.pct1}% · ${ch.mah?.let { "$it мАч · " } ?: ""}" +
+                                        "${ch.type} · ${ch.calText}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (!isLocal && remoteSummary != null) {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Сводка из Firebase", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                if (designCap != null) "Паспортная ёмкость: $designCap мАч (изменить)"
-                                else "Задать паспортную ёмкость (мАч)"
+                                "Зарядок: ${remoteSummary!!["chargeCount"] ?: "—"} · " +
+                                    "мАч: ${remoteSummary!!["totalChargedMah"] ?: "—"} · " +
+                                    "ночь: ${remoteSummary!!["avgNightDrainPctPerHour"] ?: "—"} %/ч · " +
+                                    "SOH: ${remoteSummary!!["sohPct"] ?: "—"}",
+                                style = MaterialTheme.typography.bodySmall,
                             )
                         }
                     }
                 }
 
-                // ── 6. Экспорт и синхронизация со сводкой Google Sheets ──
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // ── 6. Экспорт и синхронизация межустройственной сводки ──
+                if (isLocal) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                actionMsg = "Сохраняю отчёт…"
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) { Reports.exportReportCsv(c, rep) }
+                                    actionMsg = if (res.endsWith(".csv")) "Сохранено: Загрузки/Батареи/$res" else res
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Экспорт CSV") }
+                        OutlinedButton(
+                            onClick = {
+                                actionMsg = "Синхронизирую…"
+                                scope.launch {
+                                    actionMsg = withContext(Dispatchers.IO) { Sheet.pushSummary(c, rep) }
+                                }
+                            },
+                            enabled = Cloud.active(),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("В Firebase") }
+                    }
                     OutlinedButton(
-                        onClick = {
-                            actionMsg = "Сохраняю отчёт…"
-                            scope.launch {
-                                val res = withContext(Dispatchers.IO) { Reports.exportReportCsv(c, rep) }
-                                actionMsg = if (res.endsWith(".csv")) "Сохранено: Загрузки/Батареи/$res" else res
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Экспорт CSV") }
-                    OutlinedButton(
-                        onClick = {
-                            actionMsg = "Отправляю сводку…"
-                            scope.launch {
-                                actionMsg = withContext(Dispatchers.IO) { Sheet.pushSummary(c, rep) }
-                            }
-                        },
-                        enabled = Sheet.connected(c),
-                        modifier = Modifier.weight(1f),
-                    ) { Text("В Таблицу") }
+                        onClick = { startActivity(android.content.Intent(c, DiagnosticsActivity::class.java)) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Диагностика датчиков ›") }
                 }
                 if (actionMsg.isNotEmpty()) {
                     Text(actionMsg, style = MaterialTheme.typography.bodySmall)

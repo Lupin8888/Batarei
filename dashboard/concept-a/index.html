@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark" />
+  <title>Кластер · Battery Intelligence</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="topbar" role="banner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div class="brand-text">
+          <strong>Кластер</strong>
+          <span class="brand-sub">Battery Intelligence</span>
+        </div>
+      </div>
+      <button type="button" class="icon-btn" id="btnCompare" aria-pressed="false" title="Сравнить периоды">
+        <span>A|B</span>
+      </button>
+      <button type="button" class="icon-btn" id="btnFilters" aria-haspopup="dialog" title="Фильтры">
+        <span class="filter-dot" id="filterDot" hidden></span>
+        Фильтры
+      </button>
+    </header>
+
+    <div class="provenance" id="provenance" role="note"></div>
+
+    <main class="stage" id="stage" role="main">
+      <!-- filled by app.js -->
+    </main>
+
+    <nav class="dock" id="dock" aria-label="Сценарии">
+      <!-- filled by app.js -->
+    </nav>
+  </div>
+
+  <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+  <aside class="sheet" id="filterSheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" hidden>
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="sheet-head">
+      <h2 id="sheetTitle">Фильтры</h2>
+      <button type="button" class="text-btn" id="btnResetFilters">Сброс</button>
+    </div>
+    <div class="sheet-body" id="filterBody"></div>
+    <div class="sheet-foot">
+      <button type="button" class="primary-btn" id="btnApplyFilters">Применить</button>
+    </div>
+  </aside>
+
+  <div class="toast" id="toast" hidden role="status"></div>
+
+  <script src="../shared/metrics.js"></script>
+  <script src="../shared/demo-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

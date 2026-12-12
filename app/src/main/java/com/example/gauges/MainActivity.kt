@@ -3,6 +3,7 @@ package com.example.gauges
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,6 +12,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -56,11 +58,14 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("BatteryLife")
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
-        val perms = mutableListOf(Manifest.permission.BLUETOOTH_CONNECT)
-        if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
-        requestPermissions(perms.toTypedArray(), 1)
+        val perms = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED)
+            perms += Manifest.permission.BLUETOOTH_CONNECT
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            perms += Manifest.permission.POST_NOTIFICATIONS
+        if (perms.isNotEmpty()) requestPermissions(perms.toTypedArray(), 1)
         if (Cfg.p(this).contains("name")) startLive(this)
-        kotlinx.coroutines.MainScope().launch { Updater.checkNow(this@MainActivity) }   // при открытии — свежая проверка версии
+        lifecycleScope.launch { Updater.checkNow(this@MainActivity) }   // при открытии — свежая проверка версии
 
         val pm = getSystemService(PowerManager::class.java)
         setContent {
@@ -143,6 +148,8 @@ class MainActivity : ComponentActivity() {
                         }
                         OutlinedButton({ startActivity(Intent(this@MainActivity, DevicesActivity::class.java)) },
                             Modifier.fillMaxWidth()) { Text("Устройства: часы, гаджеты, версии ›") }
+                        OutlinedButton({ startActivity(Intent(this@MainActivity, AnalyticsActivity::class.java)) },
+                            Modifier.fillMaxWidth()) { Text("Аналитика батареи: графики, ночь, отчёты ›") }
                         if (!Cloud.configured) Text("Firebase не настроен: обмен между телефонами выключен", color = MaterialTheme.colorScheme.error)
                         if (!configured) {
                             OutlinedTextField(name, { name = it }, label = { Text("Имя этого телефона") },

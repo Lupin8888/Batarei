@@ -6,7 +6,13 @@ firebase.properties
 *.keystore
 *.apk
 __pycache__/
-
+*.pyc
 .kotlin/
 *.p12
 *.pfx
+.idea/
+*.iml
+.DS_Store
+*.log
+.env
+tools/uploader_url.txt

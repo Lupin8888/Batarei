@@ -204,6 +204,12 @@ object ChargeMath {
     const val MIN_CAPACITY_DELTA_PCT = 30
     const val MIN_VALID_CAPACITY_MAH = 300
     const val MAX_VALID_CAPACITY_MAH = 30_000
+    /** Минимальный прирост счётчика для калибровки тока (мАч). */
+    const val MIN_CAL_DCC_MAH = 30.0
+    /** Доля времени удержания порога, выше которой сессия не годится для калибровки. */
+    const val MAX_CAL_HOLD_RATIO = 0.35
+    /** Минимальная доля сессии с валидными замерами тока. */
+    const val MIN_CAL_INTEG_SHARE = 0.8
 
     /**
      * Выбор пикового тока и напряжения именно в направлении зарядки.
@@ -244,9 +250,91 @@ object ChargeMath {
         return est.takeIf { it in MIN_VALID_CAPACITY_MAH..MAX_VALID_CAPACITY_MAH }
     }
 
+    /**
+     * Пригодность сессии для автокалибровки тока.
+     * Сессии с длительным удержанием порога Samsung (st=4) дают завышенный ∫ток / Δcc
+     * (пример ZF8 12.12.2026 13:28–15:10: Δ40 мАч, порог 91 мин → ложный ×2.09).
+     * Такие сессии сохраняются в отчёте, но коэффициент не обновляют.
+     */
+    fun evaluateCalibration(
+        integRawHour: Double,
+        dccMah: Double,
+        integShare: Double,
+        holdRatio: Double,
+        deltaPct: Int,
+        durationMin: Double,
+    ): CalibrationDecision {
+        if (dccMah.isNaN()) return CalibrationDecision.Reject("нет счётчика заряда")
+        if (abs(dccMah) < MIN_CAL_DCC_MAH) return CalibrationDecision.Reject("ΔмАч < ${MIN_CAL_DCC_MAH.toInt()}")
+        if (integShare < MIN_CAL_INTEG_SHARE) return CalibrationDecision.Reject("мало замеров тока (${(integShare * 100).roundToInt()}%)")
+        if (integRawHour == 0.0) return CalibrationDecision.Reject("интеграл тока нулевой")
+        if (holdRatio > MAX_CAL_HOLD_RATIO) {
+            return CalibrationDecision.Reject("удержание порога ${(holdRatio * 100).roundToInt()}%")
+        }
+        if (deltaPct < 5 && holdRatio > 0.10) {
+            return CalibrationDecision.Reject("малый прирост % при удержании")
+        }
+        // Долгая сессия с крошечным активным зарядом — почти наверняка капельный/порог.
+        if (durationMin >= 30.0 && abs(dccMah) < 80.0 && holdRatio > 0.25) {
+            return CalibrationDecision.Reject("мало активного заряда при удержании")
+        }
+        val ratio = integRawHour / dccMah
+        val unit = if (abs(ratio) > 50) 1000 else 1
+        val sign = if (ratio > 0) 1 else -1
+        val k = abs(ratio) / unit
+        if (k !in 0.05..20.0) return CalibrationDecision.Reject("коэффициент вне разумных границ (×${"%.2f".format(k)})")
+        return CalibrationDecision.Accept(unit = unit, sign = sign, k = k)
+    }
+
     fun round1(v: Double): Double = (v * 10.0).roundToInt() / 10.0
     fun round2(v: Double): Double = (v * 100.0).roundToInt() / 100.0
 }
+
+/** Решение о калибровке по одной зарядной сессии. */
+sealed class CalibrationDecision {
+    data class Accept(val unit: Int, val sign: Int, val k: Double) : CalibrationDecision()
+    data class Reject(val reason: String) : CalibrationDecision()
+}
+
+/** Возможности телеметрии устройства: что реально доступно, без имитации. */
+data class DeviceTelemetryCapabilities(
+    val kind: String,
+    val hasPercent: Boolean,
+    val hasTemperature: Boolean,
+    val hasCurrent: Boolean,
+    val hasChargeCounter: Boolean,
+    val hasEnergyCounter: Boolean,
+    val hasVoltage: Boolean,
+    val hasHardwareCycles: Boolean,
+    val notes: List<String> = emptyList(),
+)
+
+/** Состояние одного датчика на диагностическом экране. */
+data class SensorReading(
+    val id: String,
+    val title: String,
+    val raw: String,
+    val normalized: String?,
+    val origin: DataOrigin,
+    val quality: String,
+    val detail: String = "",
+)
+
+data class DeviceDiagnosticsSnapshot(
+    val capturedAt: Long,
+    val deviceName: String,
+    val model: String,
+    val androidRelease: String,
+    val appVersion: String,
+    val fingerprint: String,
+    val capabilities: DeviceTelemetryCapabilities,
+    val sensors: List<SensorReading>,
+    val calibrationText: String,
+    val lastCalibrationNote: String,
+    val sampleMode: String,
+    val lastSyncTs: Long?,
+    val schemaVersion: Int,
+)
 
 object BatteryAnalytics {
     const val MIN_HEALTH_SAMPLES = 3

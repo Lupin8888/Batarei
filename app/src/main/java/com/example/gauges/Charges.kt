@@ -144,25 +144,48 @@ object Charges {
      * ∫ток / Δcc после зарядки: единицы (×1 мА или ×1000 мкА) — по порядку величины, знак — по знаку отношения,
      * свой коэффициент k хранится по устройству (медиана последних 10). Обновился Android — история с нуля.
      * Сбилась: три зарядки подряд k отличается от своей медианы больше чем на 25%.
+     * Сессии с длительным удержанием порога / малым активным зарядом коэффициент не обновляют (0.45).
      */
-    private fun calibrate(c: Context, integ: Double, dcc: Double, integShare: Double): String {
-        if (abs(dcc) < 30 || integShare < 0.8 || integ == 0.0) return ""
-        val ratio = integ / dcc
-        val unit = if (abs(ratio) > 50) 1000 else 1
-        val sign = if (ratio > 0) 1 else -1
-        val k = abs(ratio) / unit
-        var old = cal(c)
-        var note = ""
-        if (old.fp.isNotEmpty() && old.fp != Build.FINGERPRINT) { old = Cal(0, 1, emptyList(), 0, Build.FINGERPRINT); note = "Android обновился — калибровка заново; " }
-        if (old.known && (old.unit != unit || old.sign != sign)) note += "единицы/знак сменились; "
-        val off = old.known && abs(k / old.k - 1) > 0.25
-        val bad = if (off) old.bad + 1 else 0
-        // выброс не портит медиану, пока не повторится трижды подряд (тогда это новая норма)
-        val ks = if (off && bad < 3) old.ks else (old.ks + k).takeLast(10)
-        val n = Cal(unit, sign, ks, bad, Build.FINGERPRINT)
-        Cfg.p(c).edit().putString(CAL, n.toJson().toString()).apply()
-        return note + "${if (unit == 1000) "мкА" else "мА"} ×${"%.2f".format(k)}" + (if (off) " (откл. ${(100 * (k / old.k - 1)).roundToInt()}%)" else "") +
-            (if (bad >= 3) " — калибровка сбилась" else "")
+    private fun calibrate(
+        c: Context,
+        integ: Double,
+        dcc: Double,
+        integShare: Double,
+        holdRatio: Double,
+        deltaPct: Int,
+        durationMin: Double,
+    ): String {
+        when (val decision = ChargeMath.evaluateCalibration(integ, dcc, integShare, holdRatio, deltaPct, durationMin)) {
+            is CalibrationDecision.Reject -> {
+                val note = "без калибровки: ${decision.reason}"
+                Cfg.p(c).edit().putString("lastCalNote", note).apply()
+                return note
+            }
+            is CalibrationDecision.Accept -> {
+                val unit = decision.unit
+                val sign = decision.sign
+                val k = decision.k
+                var old = cal(c)
+                var note = ""
+                if (old.fp.isNotEmpty() && old.fp != Build.FINGERPRINT) {
+                    old = Cal(0, 1, emptyList(), 0, Build.FINGERPRINT)
+                    note = "Android обновился — калибровка заново; "
+                }
+                if (old.known && (old.unit != unit || old.sign != sign)) note += "единицы/знак сменились; "
+                val off = old.known && abs(k / old.k - 1) > 0.25
+                val bad = if (off) old.bad + 1 else 0
+                // выброс не портит медиану, пока не повторится трижды подряд (тогда это новая норма)
+                val ks = if (off && bad < 3) old.ks else (old.ks + k).takeLast(10)
+                val n = Cal(unit, sign, ks, bad, Build.FINGERPRINT)
+                Cfg.p(c).edit().putString(CAL, n.toJson().toString()).putString(
+                    "lastCalNote",
+                    note + "${if (unit == 1000) "мкА" else "мА"} ×${"%.2f".format(k)}",
+                ).apply()
+                return note + "${if (unit == 1000) "мкА" else "мА"} ×${"%.2f".format(k)}" +
+                    (if (off) " (откл. ${(100 * (k / old.k - 1)).roundToInt()}%)" else "") +
+                    (if (bad >= 3) " — калибровка сбилась" else "")
+            }
+        }
     }
 
     // ───────── итог зарядки ─────────
@@ -174,7 +197,11 @@ object Charges {
         if (durMin < 1.0 && pct1 == pct0) return                               // случайное касание ЗУ
         val dcc = if (cc0 != Int.MIN_VALUE && cc1 != Int.MIN_VALUE) (cc1 - cc0) / 1000.0 else Double.NaN   // мАч
         val integMs = s.l("integMs"); val share = if (end > s.start) integMs.toDouble() / (end - s.start) else 0.0
-        val calNote = if (dcc.isNaN()) "" else calibrate(c, s.d("integ"), dcc, share)
+        val holdMs = s.l("holdMs")
+        val holdRatio = if (end > s.start) holdMs.toDouble() / (end - s.start).toDouble() else 0.0
+        val calNote = if (dcc.isNaN()) "" else calibrate(
+            c, s.d("integ"), dcc, share, holdRatio, pct1 - pct0, durMin,
+        )
         val cal = cal(c)
         val effectiveSign = when {
             cal.known -> cal.sign
@@ -216,7 +243,21 @@ object Charges {
             .put("calKnown", cal.known)
             .put("capEst", capEst ?: JSONObject.NULL)
             .put("cyc", s.i("cyc", -1).let { if (it <= 0) -1 else it }).put("ver", BuildConfig.VERSION_NAME)
+            .put("holdRatio", round1(holdRatio * 100.0) / 100.0)
+            .put("calRejected", calNote.startsWith("без калибровки"))
         Reports.add(c, rep)
+        AnalyticsSync.publishCharge(c, rep)
+        // Метаданные и сводка недели — для межустройственного просмотра с другого телефона.
+        val snap = Journal.snapshot(c, "cal")
+        AnalyticsSync.publishMeta(
+            c,
+            AnalyticsSync.capabilitiesFor(
+                kind = com.example.gauges.shared.Kind.PHONE,
+                hasCurrent = snap.cur != null, hasCc = snap.cc != null,
+                hasEnergy = false, hasTemp = snap.t != null, hasMv = snap.mv != null, hasCyc = (snap.cyc ?: -1) > 0,
+            ),
+            cal(c).text(),
+        )
     }
 
     /** Бережность 0–100 по правилам концепта (штрафы за жару, холод, 100%, низкий старт, >1C, экран). */
@@ -243,13 +284,29 @@ object Reports {
     @Volatile private var helper: Helper? = null
     @Volatile private var lastSample: BatterySample? = null
 
-    private class Helper(c: Context) : SQLiteOpenHelper(c.applicationContext, "charges.db", null, 2) {
+    private class Helper(c: Context) : SQLiteOpenHelper(c.applicationContext, "charges.db", null, 3) {
         override fun onCreate(db: SQLiteDatabase) {
-            db.execSQL("CREATE TABLE r(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, json TEXT, sent INTEGER DEFAULT 0)")
+            db.execSQL("CREATE TABLE r(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, sid TEXT, json TEXT, sent INTEGER DEFAULT 0)")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS r_sid ON r(sid)")
             createSamplesTable(db)
         }
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
             if (oldVersion < 2) createSamplesTable(db)
+            if (oldVersion < 3) {
+                try { db.execSQL("ALTER TABLE r ADD COLUMN sid TEXT") } catch (_: Exception) { }
+                try {
+                    db.rawQuery("SELECT id, json FROM r WHERE sid IS NULL OR sid = ''", null).use { cur ->
+                        while (cur.moveToNext()) {
+                            val id = cur.getLong(0)
+                            val sid = runCatching { JSONObject(cur.getString(1)).optString("sid") }.getOrDefault("")
+                            if (sid.isNotBlank()) {
+                                db.execSQL("UPDATE r SET sid = ? WHERE id = ?", arrayOf(sid, id.toString()))
+                            }
+                        }
+                    }
+                } catch (_: Exception) { }
+                try { db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS r_sid ON r(sid)") } catch (_: Exception) { }
+            }
         }
         private fun createSamplesTable(db: SQLiteDatabase) {
             db.execSQL(
@@ -345,7 +402,20 @@ object Reports {
     fun add(c: Context, rep: JSONObject) {
         val app = c.applicationContext
         io.execute {
-            try { db(app).insert("r", null, ContentValues().apply { put("ts", rep.optLong("start")); put("json", rep.toString()) }) } catch (e: Exception) { }
+            try {
+                val sid = rep.optString("sid")
+                val database = db(app)
+                if (sid.isNotBlank()) {
+                    // Повторная запись той же сессии не создаёт дубликат (идемпотентность при сбоях).
+                    database.delete("r", "sid = ?", arrayOf(sid))
+                }
+                database.insert("r", null, ContentValues().apply {
+                    put("ts", rep.optLong("start"))
+                    put("sid", sid.ifBlank { null })
+                    put("json", rep.toString())
+                    put("sent", 0)
+                })
+            } catch (_: Exception) { }
             Sheet.kick(app)
         }
     }

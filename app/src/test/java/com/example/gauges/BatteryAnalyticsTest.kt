@@ -54,6 +54,85 @@ class BatteryAnalyticsTest {
     }
 
     @Test
+    fun rejectsThresholdHoldSessionsForCalibrationLikeZf8_2026_12_12() {
+        // ZF8 13:28–15:10: Δ40 мАч, порог 91 из 102 мин → ложный ×2.09 на 0.44
+        val decision = ChargeMath.evaluateCalibration(
+            integRawHour = 2.09 * 40 * 1000, // мкА·ч, даёт k≈2.09 при unit=1000
+            dccMah = 40.0,
+            integShare = 0.95,
+            holdRatio = 91.0 / 102.0,
+            deltaPct = 1,
+            durationMin = 102.0,
+        )
+        assertTrue(decision is CalibrationDecision.Reject)
+        assertTrue((decision as CalibrationDecision.Reject).reason.contains("удержание порога"))
+    }
+
+    @Test
+    fun acceptsHealthyChargeSessionForCalibration() {
+        // Активная проводная зарядка без порога: ∫ ≈ 1.0 * unit * dcc
+        val decision = ChargeMath.evaluateCalibration(
+            integRawHour = 1.05 * 1000 * 900, // мкА·ч при dcc=900 → k≈1.05
+            dccMah = 900.0,
+            integShare = 0.92,
+            holdRatio = 0.05,
+            deltaPct = 35,
+            durationMin = 45.0,
+        )
+        assertTrue(decision is CalibrationDecision.Accept)
+        val ok = decision as CalibrationDecision.Accept
+        assertEquals(1000, ok.unit)
+        assertEquals(1, ok.sign)
+        assertEquals(1.05, ok.k, 0.02)
+    }
+
+    @Test
+    fun rejectsWrongSignMagnitudeAndSparseCurrentForCalibration() {
+        assertTrue(
+            ChargeMath.evaluateCalibration(1000.0, 20.0, 0.9, 0.0, 10, 20.0)
+                is CalibrationDecision.Reject,
+        )
+        assertTrue(
+            ChargeMath.evaluateCalibration(1000.0, 100.0, 0.5, 0.0, 10, 20.0)
+                is CalibrationDecision.Reject,
+        )
+        assertTrue(
+            ChargeMath.evaluateCalibration(0.0, 100.0, 0.9, 0.0, 10, 20.0)
+                is CalibrationDecision.Reject,
+        )
+        // Выброс коэффициента
+        assertTrue(
+            ChargeMath.evaluateCalibration(1e9, 50.0, 0.9, 0.0, 20, 40.0)
+                is CalibrationDecision.Reject,
+        )
+    }
+
+    @Test
+    fun detectsMilliampVsMicroampUnitsFromRatio() {
+        val ma = ChargeMath.evaluateCalibration(
+            integRawHour = 0.88 * 500, // мА·ч
+            dccMah = 500.0,
+            integShare = 0.9,
+            holdRatio = 0.0,
+            deltaPct = 20,
+            durationMin = 40.0,
+        ) as CalibrationDecision.Accept
+        assertEquals(1, ma.unit)
+        assertEquals(0.88, ma.k, 0.02)
+
+        val ua = ChargeMath.evaluateCalibration(
+            integRawHour = 0.95 * 1000 * 500,
+            dccMah = 500.0,
+            integShare = 0.9,
+            holdRatio = 0.0,
+            deltaPct = 20,
+            durationMin = 40.0,
+        ) as CalibrationDecision.Accept
+        assertEquals(1000, ua.unit)
+        assertEquals(0.95, ua.k, 0.02)
+    }
+
+    @Test
     fun deduplicatesEventSamplesWithoutDroppingRealTransitions() {
         val base = BatterySample(
             ts = 1_000_000L, el = 10_000L, up = 5_000L, ev = "bat",

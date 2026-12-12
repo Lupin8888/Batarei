@@ -16,3 +16,8 @@ __pycache__/
 *.log
 .env
 tools/uploader_url.txt
+node_modules/
+dashboard/hub/node_modules/
+dashboard/hub/package-lock.json
+package-lock.json
+dashboard/hub/dist/

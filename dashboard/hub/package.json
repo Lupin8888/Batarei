@@ -1,0 +1,1 @@
+{"name":"battery-hub-tests","private":true,"type":"module","scripts":{"test:hub":"node tests/playwright-hub.mjs"}}

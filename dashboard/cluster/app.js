@@ -581,7 +581,11 @@
     if (state.seriesOn.whatif) ui.stage.appendChild(whatIfAssumptions());
 
     buildLabChart(chartBox, {
-      labels: sessions.map((s) => parseDay(s.start) + " " + (deviceById(s.deviceId)?.name || "").slice(0, 6)),
+      labels: sessions.map((s) => {
+        const d = deviceById(s.deviceId);
+        const tag = d ? (d.name.includes("·") ? d.name.split("·").pop().trim().slice(0, 1) + "·" + d.name.split("·")[0].trim() : d.name) : s.deviceId;
+        return parseDay(s.start) + " " + tag;
+      }),
       values: sessions.map((s) => s[field] == null ? null : s[field]),
       meta: sessions.map((s) => ({ hold: s.hold, type: s.type })),
       title: field, unit: opt.unit, useBars: field === "peakW" || field === "avgW",

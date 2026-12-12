@@ -1,6 +1,6 @@
 /**
- * Обезличенные демо-данные Battery Intelligence (shared-v1).
- * Правдоподобные диапазоны по реальным сессиям парка, без личных имён и секретов.
+ * Демо-данные Battery Intelligence (shared-v1).
+ * Владельцы: Ник / Катя. Устройства: Fold/S23U/Watch6 — Ник; S23U/Watch4 — Катя. Два S23U — разные deviceKey.
  * Пропуски = null. provenance обязателен.
  *
  *   <script src="../shared/demo-data.js"></script>
@@ -23,8 +23,8 @@
   };
 
   const owners = [
-    { id: "owner_a", name: "Алекс", letter: "А", color: "#378ADD" },
-    { id: "owner_b", name: "Мария", letter: "М", color: "#D4537E" },
+    { id: "owner_a", name: "Ник", letter: "Н", color: "#378ADD" },
+    { id: "owner_b", name: "Катя", letter: "К", color: "#D4537E" },
   ];
 
   /** deviceKey стабилен в демо; form как в Model.Form */
@@ -32,7 +32,7 @@
     {
       id: "dev_fold_a",
       deviceKey: "demo_fold_a",
-      name: "Fold-A",
+      name: "Fold · Ник",
       kind: "phone",
       form: "fold",
       ownerId: "owner_a",
@@ -42,8 +42,8 @@
     },
     {
       id: "dev_phone_a",
-      deviceKey: "demo_phone_a",
-      name: "Phone-A",
+      deviceKey: "demo_s23u_nick",
+      name: "S23U · Ник",
       kind: "phone",
       form: "",
       ownerId: "owner_a",
@@ -53,36 +53,36 @@
     },
     {
       id: "dev_phone_b",
-      deviceKey: "demo_phone_b",
-      name: "Phone-B",
+      deviceKey: "demo_s23u_katya",
+      name: "S23U · Катя",
       kind: "phone",
       form: "",
       ownerId: "owner_b",
       passportMah: 5000,
       cal: { unit: 1, sign: 1, k: 0.87, known: true, text: "мА ×0,87" },
-      quality: { calStable: true, note: null },
-    },
-    {
-      id: "dev_tab_a",
-      deviceKey: "demo_tab_a",
-      name: "Tablet-A",
-      kind: "phone",
-      form: "tab",
-      ownerId: "owner_a",
-      passportMah: 7000,
-      cal: { unit: 1, sign: 1, k: 2.4, known: true, text: "мА ×2,40 (подозрение на шкалу шунта)" },
-      quality: { calStable: false, note: "Оценка ёмкости занижена относительно паспорта — не трактовать SOH буквально" },
+      quality: { calStable: true, note: "Отдельное устройство; не смешивать с S23U Ника" },
     },
     {
       id: "dev_watch_a",
       deviceKey: "demo_watch_a",
-      name: "Watch-A",
+      name: "Galaxy Watch 6 · Ник",
       kind: "watch",
       form: "",
       ownerId: "owner_a",
       passportMah: null,
       cal: { unit: 0, sign: 1, k: 1, known: false, text: "нет отчётов зарядки с часов" },
       quality: { calStable: false, note: "Только live %/T; сессий зарядки в демо нет" },
+    },
+    {
+      id: "dev_watch_b",
+      deviceKey: "demo_watch_b",
+      name: "Galaxy Watch 4 · Катя",
+      kind: "watch",
+      form: "",
+      ownerId: "owner_b",
+      passportMah: null,
+      cal: { unit: 0, sign: 1, k: 1, known: false, text: "нет отчётов зарядки с часов" },
+      quality: { calStable: false, note: "У Кати в демо известны только часы Watch 4" },
     },
   ];
 
@@ -91,7 +91,7 @@
    * capEst уже согласован с правилом Δ%≥30; иначе null.
    */
   const sessions = [
-    // Fold-A — wireless + hold nights
+    // Fold (Ник) — wireless + hold nights
     {
       id: "s01", deviceId: "dev_fold_a", ownerId: "owner_a",
       start: "2026-12-05T23:10:00+03:00", end: "2026-12-06T07:05:00+03:00",
@@ -157,7 +157,7 @@
       capEst: null, cycles: null, ver: "0.43",
     },
 
-    // Phone-A
+    // S23U (Ник)
     {
       id: "s09", deviceId: "dev_phone_a", ownerId: "owner_a",
       start: "2026-12-05T22:20:00+03:00", end: "2026-12-06T07:00:00+03:00",
@@ -208,7 +208,7 @@
       gapReason: "charge counter unavailable for session",
     },
 
-    // Phone-B (owner_b)
+    // телефон Кати (owner_b, модель не задана)
     {
       id: "s15", deviceId: "dev_phone_b", ownerId: "owner_b",
       start: "2026-12-06T07:05:00+03:00", end: "2026-12-06T07:48:00+03:00",
@@ -266,32 +266,6 @@
       capEst: null, cycles: null, ver: "0.43",
     },
 
-    // Tablet-A — sparse + calibration caveat
-    {
-      id: "s22", deviceId: "dev_tab_a", ownerId: "owner_a",
-      start: "2026-12-06T23:10:00+03:00", end: "2026-12-07T00:00:00+03:00",
-      min: 50, pct0: 30, pct1: 62, mah: 1200, type: "провод (сеть)",
-      avgW: 7.2, peakW: 8.4, peakA: 2.0, tmin: 26.8, tmax: 30.5,
-      hold: "", care: 98, cal: "мА ×2,42",
-      capEst: 3750, cycles: null, ver: "0.43",
-    },
-    {
-      id: "s23", deviceId: "dev_tab_a", ownerId: "owner_a",
-      start: "2026-12-09T00:20:00+03:00", end: "2026-12-09T09:40:00+03:00",
-      min: 560, pct0: 28, pct1: 85, mah: 2140, type: "провод (сеть)",
-      avgW: 1.1, peakW: 9.2, peakA: 2.1, tmin: 19.2, tmax: 28.8,
-      hold: "85% · 470 мин", care: 100, cal: "мА ×2,39",
-      capEst: 3754, cycles: null, ver: "0.43",
-    },
-    {
-      id: "s24", deviceId: "dev_tab_a", ownerId: "owner_a",
-      start: "2026-12-11T16:05:00+03:00", end: "2026-12-11T16:45:00+03:00",
-      min: 40, pct0: 40, pct1: 72, mah: null, type: "провод (USB)",
-      avgW: 5.0, peakW: 7.0, peakA: 1.8, tmin: null, tmax: null,
-      hold: "", care: 98, cal: "ещё не откалиброван (нужна зарядка ≥ 30 мАч)",
-      capEst: null, cycles: null, ver: "0.43",
-      gapReason: "temperature and charge counter missing",
-    },
   ].map((s) => ({
     ...s,
     deltaPct: s.pct1 - s.pct0,
@@ -325,6 +299,8 @@
 
     { id: "n21", deviceId: "dev_watch_a", date: "2026-12-10", startPct: 64, endPct: 51, hours: 8.0, ratePctPerHour: 1.63, charging: false, screenOnShare: 0 },
     { id: "n22", deviceId: "dev_watch_a", date: "2026-12-11", startPct: 70, endPct: 58, hours: 8.0, ratePctPerHour: 1.5, charging: false, screenOnShare: 0 },
+    { id: "n23", deviceId: "dev_watch_b", date: "2026-12-10", startPct: 58, endPct: 44, hours: 8.0, ratePctPerHour: 1.75, charging: false, screenOnShare: 0 },
+    { id: "n24", deviceId: "dev_watch_b", date: "2026-12-11", startPct: 62, endPct: 49, hours: 8.0, ratePctPerHour: 1.63, charging: false, screenOnShare: 0 },
   ].map((r) => ({ ...r, provenance: provenance.kind }));
 
   /** Температурные точки покоя / зарядки (выборка), gaps = null. */
@@ -340,8 +316,8 @@
     { deviceId: "dev_phone_b", ts: "2026-12-07T11:50:00+03:00", tC: 38.8, state: "charging" },
     { deviceId: "dev_phone_b", ts: "2026-12-07T11:55:00+03:00", tC: 39.6, state: "charging" },
     { deviceId: "dev_phone_b", ts: "2026-12-11T09:20:00+03:00", tC: 39.0, state: "charging" },
-    { deviceId: "dev_tab_a", ts: "2026-12-09T03:00:00+03:00", tC: 21.0, state: "charging_hold" },
     { deviceId: "dev_watch_a", ts: "2026-12-11T12:00:00+03:00", tC: null, state: "idle", gapReason: "watch temp not reported" },
+    { deviceId: "dev_watch_b", ts: "2026-12-11T12:05:00+03:00", tC: null, state: "idle", gapReason: "watch temp not reported" },
   ].map((r) => ({ ...r, provenance: provenance.kind }));
 
   /** Сводка capEst / SOH по устройствам (оценка; SOH не поле app). */
@@ -377,22 +353,22 @@
       confidence: "medium",
     },
     {
-      deviceId: "dev_tab_a",
-      capEstValues: [3750, 3754],
-      capEstMedian: 3752,
-      passportMah: 7000,
-      sohPct: null,
-      sohNote: "Не считать SOH≈53%: k≈2.4 указывает на проблему размерности тока/счётчика",
-      sampleSize: 2,
-      confidence: "very_low",
-    },
-    {
       deviceId: "dev_watch_a",
       capEstValues: [],
       capEstMedian: null,
       passportMah: null,
       sohPct: null,
       sohNote: "Нет qualifying charge reports",
+      sampleSize: 0,
+      confidence: "none",
+    },
+    {
+      deviceId: "dev_watch_b",
+      capEstValues: [],
+      capEstMedian: null,
+      passportMah: null,
+      sohPct: null,
+      sohNote: "Нет qualifying charge reports (Watch 4 Кати)",
       sampleSize: 0,
       confidence: "none",
     },
@@ -507,29 +483,14 @@
       ts: "2026-12-04T15:22:00+03:00",
       demoOnly: true,
     },
-    {
-      id: "a05",
-      level: "observation",
-      deviceId: "dev_tab_a",
-      metric: "metric.soh",
-      title: "SOH не публиковать",
-      detected: "capEst≈3750 при паспорте 7000",
-      comparedTo: "калибровка k≈2,4",
-      deviation: "вероятная ошибка шкалы, не потеря 47% ёмкости",
-      duration: "текущий срез",
-      sampleSize: 2,
-      confidence: "high",
-      actions: ["Пометить качество данных", "Нужна калибровочная сессия / проверка cc"],
-      ts: "2026-12-11T17:00:00+03:00",
-    },
   ].map((r) => ({ ...r, provenance: provenance.kind }));
 
   const liveGauges = [
     { deviceId: "dev_fold_a", pct: 76, tempC: 31.2, charging: false, ts: "2026-12-12T15:40:00+03:00" },
-    { deviceId: "dev_phone_a", pct: 64, tempC: 29.8, charging: false, ts: "2026-12-12T15:41:00+03:00" },
+    { deviceId: "dev_phone_a", pct: 66, tempC: 29.8, charging: false, ts: "2026-12-12T15:41:00+03:00" },
     { deviceId: "dev_phone_b", pct: 71, tempC: 32.0, charging: true, ts: "2026-12-12T15:39:00+03:00" },
-    { deviceId: "dev_tab_a", pct: 54, tempC: 27.5, charging: false, ts: "2026-12-12T14:10:00+03:00" },
     { deviceId: "dev_watch_a", pct: 48, tempC: null, charging: false, ts: "2026-12-12T15:20:00+03:00" },
+    { deviceId: "dev_watch_b", pct: 52, tempC: null, charging: false, ts: "2026-12-12T15:18:00+03:00" },
   ].map((r) => ({ ...r, provenance: provenance.kind }));
 
   const chargers = [

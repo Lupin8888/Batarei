@@ -3,7 +3,10 @@ package com.example.gauges
 import android.content.Context
 import android.net.Uri
 import com.google.android.gms.wearable.Wearable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -15,6 +18,7 @@ import java.io.File
  */
 object WearPush {
     const val PATH = "/gauges/apk"
+    private val sendLock = Mutex()
     private const val RETRY_MS = 6 * 60 * 60 * 1000L
 
     fun remember(c: Context, node: String, ver: Int) = Cfg.p(c).edit().putInt("wearVer_$node", ver).apply()
@@ -25,35 +29,59 @@ object WearPush {
             val ver = Cfg.p(c).getInt("wearVer_${n.id}", -1)
             if (ver >= 0) maybeSend(c, n.id, ver)
         }
-    } catch (e: Exception) { }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) { }
 
     /** Кнопка «Отправить на часы» в разделе «Устройства»: без ожидания 6 часов. */
     suspend fun sendNow(c: Context, node: String, ver: Int): String {
-        Cfg.p(c).edit().remove("wearSent_${node}_ts").remove("wearSent_${node}_code").apply()
-        maybeSend(c, node, ver)
-        return if (Cfg.p(c).contains("wearSent_${node}_ts")) "Отправлено. На часах нажмите «Установить»."
-            else "Не удалось отправить: часы не на связи"
+        if (ver >= BuildConfig.WEAR_CODE) return "На часах установлена актуальная версия"
+        return if (send(c, node, ver, force = true)) "Отправлено. На часах нажмите «Установить»."
+        else "Не удалось отправить обновление на часы"
     }
 
-    suspend fun maybeSend(c: Context, node: String, ver: Int) = withContext(Dispatchers.IO) {
-        if (ver >= BuildConfig.WEAR_CODE) return@withContext
-        val p = Cfg.p(c); val k = "wearSent_$node"
-        val now = System.currentTimeMillis()
-        if (p.getInt("${k}_code", 0) == BuildConfig.WEAR_CODE && now - p.getLong("${k}_ts", 0) < RETRY_MS) return@withContext
-        p.edit().putInt("${k}_code", BuildConfig.WEAR_CODE).putLong("${k}_ts", now).apply()
-        val st = { s: String -> Cloud.diag("push", mapOf("to" to BuildConfig.WEAR_CODE, "from" to ver, "state" to s,
-            "phone" to Cfg.name(c), "ts" to com.google.firebase.database.ServerValue.TIMESTAMP)) }
-        st("отправляю")
-        try {
-            val f = File(c.cacheDir, "watch.apk")
-            c.assets.open("watch.apk").use { inp -> f.outputStream().use { inp.copyTo(it) } }
-            val cc = Wearable.getChannelClient(c)
-            val ch = cc.openChannel(node, PATH).await()
-            cc.sendFile(ch, Uri.fromFile(f)).await()
-            st("передано на часы")
-        } catch (e: Exception) {
-            st("ошибка: ${e.message}")
-            p.edit().remove("${k}_ts").apply()   // не вышло — попробовать при следующем сигнале от часов
-        }
+    suspend fun maybeSend(c: Context, node: String, ver: Int) {
+        send(c, node, ver, force = false)
     }
+
+    private suspend fun send(c: Context, node: String, ver: Int, force: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            sendLock.withLock {
+                val p = Cfg.p(c)
+                if (maxOf(ver, p.getInt("wearVer_$node", 0)) >= BuildConfig.WEAR_CODE) return@withLock false
+                val key = "wearSent_$node"
+                val now = System.currentTimeMillis()
+                val sent = p.getLong("${key}_ts", 0)
+                if (!force && p.getInt("${key}_code", 0) == BuildConfig.WEAR_CODE && now - sent in 0L until RETRY_MS)
+                    return@withLock false
+
+                fun status(state: String) = Cloud.diag("push", mapOf("to" to BuildConfig.WEAR_CODE, "from" to ver,
+                    "state" to state, "phone" to Cfg.name(c), "ts" to com.google.firebase.database.ServerValue.TIMESTAMP))
+                status("отправляю")
+                var file: File? = null
+                try {
+                    val apk = File.createTempFile("watch-", ".apk", c.cacheDir).also { file = it }
+                    c.assets.open("watch.apk").use { input -> apk.outputStream().use { input.copyTo(it) } }
+                    val client = Wearable.getChannelClient(c)
+                    val channel = client.openChannel(node, PATH).await()
+                    try {
+                        client.sendFile(channel, Uri.fromFile(apk)).await()
+                    } catch (e: Exception) {
+                        client.close(channel)
+                        throw e
+                    }
+                    p.edit().putInt("${key}_code", BuildConfig.WEAR_CODE)
+                        .putLong("${key}_ts", System.currentTimeMillis()).apply()
+                    status("передано на часы")
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    status("ошибка передачи")
+                    false
+                } finally {
+                    file?.delete()
+                }
+            }
+        }
 }

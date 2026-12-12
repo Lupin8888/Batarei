@@ -3,6 +3,7 @@ package com.example.gauges
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,6 +12,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -56,11 +58,14 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("BatteryLife")
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
-        val perms = mutableListOf(Manifest.permission.BLUETOOTH_CONNECT)
-        if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
-        requestPermissions(perms.toTypedArray(), 1)
+        val perms = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= 31 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED)
+            perms += Manifest.permission.BLUETOOTH_CONNECT
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            perms += Manifest.permission.POST_NOTIFICATIONS
+        if (perms.isNotEmpty()) requestPermissions(perms.toTypedArray(), 1)
         if (Cfg.p(this).contains("name")) startLive(this)
-        kotlinx.coroutines.MainScope().launch { Updater.checkNow(this@MainActivity) }   // при открытии — свежая проверка версии
+        lifecycleScope.launch { Updater.checkNow(this@MainActivity) }   // при открытии — свежая проверка версии
 
         val pm = getSystemService(PowerManager::class.java)
         setContent {
@@ -112,13 +117,14 @@ class MainActivity : ComponentActivity() {
                         var availableUpdate by remember { mutableStateOf(Updater.pending(this@MainActivity)) }
                         DisposableEffect(prefs) {
                             val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-                                if (key == "upCode") availableUpdate = Updater.pending(this@MainActivity)
+                                if (key == "upCode" || key == "upName" || key == "upUrl" || key == "upNotes") availableUpdate = Updater.pending(this@MainActivity)
                             }
                             prefs.registerOnSharedPreferenceChangeListener(listener)
                             availableUpdate = Updater.pending(this@MainActivity)
                             onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
                         }
                         var upState by remember { mutableStateOf("") }
+                        var preparingUpdate by remember { mutableStateOf(false) }
                         val upScope = rememberCoroutineScope()
                         val up = availableUpdate
                         if (up != null) Card(Modifier.fillMaxWidth()) {
@@ -127,16 +133,25 @@ class MainActivity : ComponentActivity() {
                                 if (up.notes.isNotBlank()) Text(up.notes)
                                 Button({
                                     if (Updater.ensurePermission(this@MainActivity)) upScope.launch {
-                                        upState = "Скачиваю…"
-                                        val err = Updater.install(this@MainActivity, up) { upState = "Скачиваю… $it %" }
-                                        upState = err?.let { "Ошибка: $it" } ?: "Подтвердите установку"
+                                        preparingUpdate = true
+                                        try {
+                                            upState = "Скачиваю…"
+                                            val err = Updater.install(this@MainActivity, up) { upState = "Скачиваю… $it %" }
+                                            upState = err?.let { "Ошибка: $it" } ?: "Подтвердите установку"
+                                        } finally {
+                                            preparingUpdate = false
+                                        }
                                     } else upState = "Разрешите установку и нажмите ещё раз"
-                                }, Modifier.fillMaxWidth()) { Text("Обновить") }
+                                }, Modifier.fillMaxWidth(), enabled = !preparingUpdate) { Text("Обновить") }
                                 if (upState.isNotEmpty()) Text(upState)
                             }
                         }
                         OutlinedButton({ startActivity(Intent(this@MainActivity, DevicesActivity::class.java)) },
                             Modifier.fillMaxWidth()) { Text("Устройства: часы, гаджеты, версии ›") }
+                        OutlinedButton({ startActivity(Intent(this@MainActivity, AnalyticsActivity::class.java)) },
+                            Modifier.fillMaxWidth()) { Text("Аналитика батареи: устройства, графики, ночь ›") }
+                        OutlinedButton({ startActivity(Intent(this@MainActivity, DiagnosticsActivity::class.java)) },
+                            Modifier.fillMaxWidth()) { Text("Диагностика датчиков и калибровки ›") }
                         if (!Cloud.configured) Text("Firebase не настроен: обмен между телефонами выключен", color = MaterialTheme.colorScheme.error)
                         if (!configured) {
                             OutlinedTextField(name, { name = it }, label = { Text("Имя этого телефона") },

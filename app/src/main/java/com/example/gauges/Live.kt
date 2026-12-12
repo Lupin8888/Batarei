@@ -194,6 +194,9 @@ class LiveService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var me: BattState? = null
     private var sentMe: BattState? = null
+    private var plugged: Boolean = false
+    private var screenOn: Boolean = true
+    private var samplerJob: Job? = null
     private var remote: List<Gauge> = emptyList()
     private var owners: Map<String, Owner> = emptyMap()
     private var names: Map<String, String> = emptyMap()
@@ -216,9 +219,14 @@ class LiveService : Service() {
     private val battery = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             val st = Battery.fromIntent(i)
+            val nowPlugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) > 0
             me = st
+            plugged = nowPlugged
+            val snap = Journal.snapshot(c, "bat", i)
             Journal.onBattery(c, i)
-            Charges.sample(c, Journal.snapshot(c, "bat", i))   // отчёт о зарядке и «Критично» (0.41)
+            Reports.recordSample(c, snap)
+            Charges.sample(c, snap)   // отчёт о зарядке и «Критично» (0.41)
+            ensureSampler()
             val prev = sentMe
             // температура уходит на виджет сразу, как только меняется видимая цифра (0.40; раньше — шаг 1 °C от отправленной)
             val changed = prev == null || prev.pct != st.pct || prev.charging != st.charging ||
@@ -250,13 +258,58 @@ class LiveService : Service() {
         }
     }
 
-    /** Экран, «Не беспокоить» (режим «Сон» Samsung), выключение телефона — в журнал замеров (0.40). */
+    /** Экран, «Не беспокоить» (режим «Сон» Samsung), выключение телефона — в журнал и событийную аналитику. */
     private val journalEvents = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            Journal.event(c, when (i.action) {
+            when (i.action) {
+                Intent.ACTION_SCREEN_ON -> screenOn = true
+                Intent.ACTION_SCREEN_OFF -> screenOn = false
+            }
+            val ev = when (i.action) {
                 Intent.ACTION_SCREEN_ON -> "scr_on"; Intent.ACTION_SCREEN_OFF -> "scr_off"
                 Intent.ACTION_SHUTDOWN -> "shutdown"; else -> "dnd"
-            })
+            }
+            val snap = Journal.snapshot(c, ev)
+            Reports.recordSample(c, snap)
+            Journal.event(c, ev)
+            ensureSampler()
+        }
+    }
+
+    /**
+     * Запускает опрос тока только когда он действительно нужен:
+     *  • на зарядке — каждые 5 с (ток и мощность);
+     *  • при включённом экране и включённой «разведке» — каждые 30 с;
+     *  • после отключения ЗУ — один отложенный контроль для закрытия сессии.
+     * Без ЗУ и с выключенным экраном корутина завершается — нулевые пробуждения во сне.
+     */
+    private fun ensureSampler() {
+        if (samplerJob?.isActive == true) return
+        val needsLoop = plugged || (screenOn && Journal.on(this)) || Charges.hasPendingUnplug(this)
+        if (!needsLoop) return
+        samplerJob = scope.launch {
+            while (true) {
+                val intervalMs = when {
+                    plugged -> 5_000L
+                    Charges.hasPendingUnplug(this@LiveService) -> 30_000L
+                    screenOn && Journal.on(this@LiveService) -> 30_000L
+                    else -> break
+                }
+                delay(intervalMs)
+                if (plugged) {
+                    val snap = Journal.snapshot(this@LiveService, "tick")
+                    if (Journal.on(this@LiveService)) Journal.tick(this@LiveService)
+                    Reports.recordSample(this@LiveService, snap)
+                    if (snap.plug > 0) Charges.sample(this@LiveService, snap) else {
+                        plugged = false
+                        Charges.closeIfDone(this@LiveService)
+                    }
+                } else {
+                    if (Charges.hasPendingUnplug(this@LiveService)) Charges.closeIfDone(this@LiveService)
+                    if (screenOn && Journal.on(this@LiveService)) Journal.tick(this@LiveService)
+                    if (!plugged && !Charges.hasPendingUnplug(this@LiveService) && !(screenOn && Journal.on(this@LiveService))) break
+                }
+            }
         }
     }
 
@@ -264,6 +317,7 @@ class LiveService : Service() {
         super.onCreate()
         startForeground(NOTIF_ID, notification("Подключаюсь…"),
             if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0)
+        screenOn = getSystemService(android.os.PowerManager::class.java)?.isInteractive ?: true
         Cfg.p(this).registerOnSharedPreferenceChangeListener(displayPrefsListener)
         names = Cloud.deviceNamesLocal(this)
         legacyNames = Cloud.renamedLocal(this)
@@ -273,18 +327,7 @@ class LiveService : Service() {
             addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SHUTDOWN)
             addAction(android.app.NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
         })
-        // ток система сама не присылает: спрашиваем 5 с при зарядке, 30 с при включённом экране; во сне не будим
-        scope.launch {
-            val pm = getSystemService(android.os.PowerManager::class.java)
-            while (true) {
-                val ch = me?.charging == true || (Charges.on(this@LiveService) && Journal.snapshot(this@LiveService, "x").plug > 0)
-                delay(if (ch) 5_000 else 30_000)
-                if (me?.charging == true || pm.isInteractive) Journal.tick(this@LiveService)
-                // 0.41: ток для отчёта о зарядке — пока телефон на ЗУ (по EXTRA_PLUGGED, в том числе при удержании порога)
-                val snap = Journal.snapshot(this@LiveService, "tick")
-                if (snap.plug > 0) Charges.sample(this@LiveService, snap) else Charges.closeIfDone(this@LiveService)
-            }
-        }
+        ensureSampler()
         Sheet.kick(this)   // отчёты, не ушедшие в Таблицу раньше
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(repost, IntentFilter(ACTION_REPOST), RECEIVER_NOT_EXPORTED)
         else registerReceiver(repost, IntentFilter(ACTION_REPOST))
@@ -481,7 +524,9 @@ class WatchListenerService : WearableListenerService() {
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
-        Journal.event(c, if (i.action == Intent.ACTION_MY_PACKAGE_REPLACED) "upd" else "boot")
+        val ev = if (i.action == Intent.ACTION_MY_PACKAGE_REPLACED) "upd" else "boot"
+        Journal.event(c, ev)
+        Reports.recordSample(c, Journal.snapshot(c, ev))
         LiveService.start(c)
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {

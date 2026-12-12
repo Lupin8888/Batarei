@@ -8,9 +8,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import com.example.gauges.shared.ApkSigning
 import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
@@ -53,21 +55,40 @@ object WearUpdate {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
     } catch (e: Exception) { false }
 
+    @Suppress("DEPRECATION")
     fun install(c: Context) {
         val f = file(c); if (!f.exists() || f.length() == 0L) { setStatus(c, "файл пустой"); return }
         if (!allowed(c)) { setStatus(c, "файл получен, нет разрешения"); notify(c, "Разрешите обновления", "Нажмите и включите установку для «Батарей»",
             PendingIntent.getActivity(c, 3, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_IMMUTABLE)); return }
         try {
-            val pi = c.packageManager.packageInstaller
+            val pm = c.packageManager
+            val archive = pm.getPackageArchiveInfo(f.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+            val installed = pm.getPackageInfo(c.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            if (archive == null || archive.packageName != c.packageName ||
+                archive.longVersionCode <= installed.longVersionCode ||
+                !ApkSigning.isUpdateFrom(installed.signingInfo, archive.signingInfo)) {
+                f.delete()
+                setStatus(c, "несовместимый APK часов")
+                return
+            }
+
+            val pi = pm.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            params.setAppPackageName(c.packageName)
             if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
             val id = pi.createSession(params)
-            pi.openSession(id).use { s ->
-                s.openWrite("batarei-watch.apk", 0, f.length()).use { out -> f.inputStream().use { it.copyTo(out) }; s.fsync(out) }
-                val cb = PendingIntent.getBroadcast(c, 2, Intent(c, WatchInstallReceiver::class.java),
-                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-                s.commit(cb.intentSender)
+            var committed = false
+            try {
+                pi.openSession(id).use { s ->
+                    s.openWrite("batarei-watch.apk", 0, f.length()).use { out -> f.inputStream().use { it.copyTo(out) }; s.fsync(out) }
+                    val cb = PendingIntent.getBroadcast(c, id, Intent(c, WatchInstallReceiver::class.java),
+                        PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                    s.commit(cb.intentSender)
+                    committed = true
+                }
+            } finally {
+                if (!committed) runCatching { pi.abandonSession(id) }
             }
         } catch (e: Exception) { setStatus(c, "ошибка установки: ${e.message}"); notify(c, "Обновление не установлено", e.message ?: "ошибка", null) }
     }

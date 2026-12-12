@@ -12,8 +12,17 @@
     },
     "s": {
       "$uid": {
-        ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid"
+        ".read": "auth != null && (auth.uid === $uid || data.child('analytics').child('family').child('grants').child(auth.uid).child('read').val() === true)",
+        ".write": "auth != null && auth.uid === $uid",
+        "analytics": {
+          "family": {
+            "grants": {
+              "$viewer": {
+                ".validate": "newData.hasChildren(['read']) && newData.child('read').isBoolean() && (!newData.hasChild('write') || newData.child('write').val() === false)"
+              }
+            }
+          }
+        }
       }
     },
     "g": {

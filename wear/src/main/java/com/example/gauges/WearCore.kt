@@ -142,6 +142,7 @@ class WatchLiveService : Service() {
             val st = Battery.fromIntent(i)
             val prev = sent
             if (prev == null || prev.pct != st.pct || prev.charging != st.charging ||
+                (prev.temp == null) != (st.temp == null) ||
                 abs((prev.temp ?: 0.0) - (st.temp ?: 0.0)) >= 1.0) {
                 sent = st
                 scope.launch { sendWatchState(c, st) }

@@ -1,40 +1,34 @@
-# Батареи v0.3 — онлайн-режим (реальное время)
+# Батареи
 
-Данные передаются ПО СОБЫТИЮ, а не по расписанию:
-- телефон и часы слушают системное событие батареи и отправляют данные в момент изменения
-  (1 % заряда, начало/конец зарядки, температура на 1 °C);
-- наушники и другие BT-гаджеты — событие BATTERY_LEVEL_CHANGED;
-- телефоны обмениваются через Firebase Realtime Database: постоянное соединение, push за ~1 с;
-- часы ↔ Fold — Wear OS Data Layer (срочные сообщения по Bluetooth);
-- Geely — Apps Script «Батареи: Geely → Firebase» проверяет журнал раз в минуту и отправляет изменения в Firebase.
-Таймер 15 минут остался только как страховка: перезапускает сервис, если система его убила.
+Android-приложение показывает заряд телефонов, часов, Bluetooth-устройств и Geely. Телефон синхронизируется через Firebase после входа через Google, а с часами обменивается данными через Wear OS Data Layer. Отчёты о зарядках накапливаются локально и отправляются через Google Sheets API после авторизации.
 
-## Состав
-- app/   — телефон: онлайн-сервис, виджет 4×2, уведомление со сводкой.
-- wear/  — часы: «Управление» (4 дуги), плитка, комплекции «Заряд: слот 1–4», онлайн-сервис.
-- shared/ — модель, цвета (красный ≤15 %, жёлтый ≤30 %), иконки.
-- apps-script/ — Code.gs + appsscript.json (Geely → Firebase).
-- firebase.properties — ключи проекта Firebase и секрет группы (заполнить перед сборкой).
-- database.rules.json — правила доступа к базе.
-- keystore/debug.keystore — общий ключ подписи телефона и часов (не менять).
+- app — приложение телефона, сервис сбора данных, виджеты, аналитика батареи (графики, ночной расход, отчёты) и выгрузка в Google Sheets.
+- wear — приложение часов, плитка, четыре источника данных для циферблата и приём обновлений.
+- shared — модель данных, форматы сообщений Wear OS и общие элементы отображения.
+- apps-script — импорт Geely и загрузчик APK для канала обновлений.
+- [Аудит 0.43](docs/audit-v043.md) · [Выпуск 0.44](docs/release-v044.md) · [Battery Intelligence 0.45](docs/release-v045.md)
 
-## Настройка Firebase (один раз)
-1. console.firebase.google.com → Создать проект.
-2. Build → Realtime Database → Создать (регион europe-west1) → Rules: вставить database.rules.json.
-3. Build → Authentication → Sign-in method → Anonymous: включить.
-4. Настройки проекта → Добавить Android-приложение, пакет com.example.gauges →
-   взять apiKey, appId (mobilesdk_app_id), projectId, адрес базы → firebase.properties.
-5. Придумать длинный секрет group → firebase.properties и GROUP в Code.gs.
-6. Собрать: ./gradlew :app:assembleDebug :wear:assembleDebug
+## Сборка
 
-## Установка
-- Fold и S23: установить APK, открыть, ввести имя телефона → «Сохранить и запустить» →
-  «Разрешить работу без ограничений батареи». В One UI: Настройки → Приложения → Батареи →
-  Батарея → «Не ограничено».
-- Часы: отладка ADB по Wi-Fi → adb install batarei-watch.apk → один раз открыть приложение.
-- Apps Script: Code.gs + appsscript.json, задать DB_URL и GROUP, выполнить setup().
+Нужны JDK 17, Android SDK 35 и Build Tools 34.0.0 и 35.0.0. Настройте ANDROID_HOME или локальный local.properties. Для облачных функций скопируйте firebase.properties.example в firebase.properties и заполните значения разрешённого Firebase-проекта и Google Sheets. Без файла приложение собирается в автономном режиме.
 
-## Ограничения
-- Плитку и комплекции часов система может обновлять с задержкой до ~20–60 с (лимит Wear OS);
-  экран приложения на часах и виджет телефона обновляются сразу.
-- Онлайн-режим держит постоянный сервис: значок в шторке и немного больше расход батареи.
+Телефон и часы должны иметь одинаковые application ID и сертификат подписи. Передайте путь к ключу в BATAREI_KEYSTORE, остальные параметры в BATAREI_STORE_PASSWORD, BATAREI_KEY_ALIAS и BATAREI_KEY_PASSWORD. Для локальных проверок используйте отдельный тестовый ключ. Такой APK подходит для чистой установки. Обновление установленного приложения требует того же сертификата либо проверенной цепочки ротации.
+
+    ./gradlew :app:assembleRelease :app:testReleaseUnitTest :wear:testReleaseUnitTest :shared:testReleaseUnitTest
+    python3 tools/verify_apks.py app/build/outputs/apk/release/app-release.apk \
+      --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+      --phone 45 0.45 --wear 19 0.19 --wear-apk wear/build/outputs/apk/release/wear-release.apk
+
+CI использует временную подпись и проверяет готовые APK.
+
+## Обновления
+
+Телефон слушает открытый для чтения узел Firebase /app и сравнивает code со своим versionCode. Пользователь скачивает APK и подтверждает установку. APK часов вложен в assets/watch.apk. Телефон отправляет его по Data Layer, когда версия часов ниже wearVersionCode.
+
+Команда python3 tools/publish.py <apk> выполняет локальную проверку. Для выпуска с ротацией оператор использует APK из tools/build_rotated_release.py, задаёт BATAREI_PREVIOUS_CERT_SHA256 и BATAREI_RELEASE_CERT_SHA256 из доверенных источников, BATAREI_UPLOADER_URL и BATAREI_UPLOADER_TOKEN, затем явно добавляет --publish. Публикация требует актуального развёртывания загрузчика и соответствующего firebase.properties. Условия допуска приведены в инструкции выпуска.
+
+## Apps Script и Firebase
+
+В проекте Geely задайте Script Properties FIREBASE_DB_URL, GEELY_JOURNAL_ID и, если ещё обслуживаются старые версии, LEGACY_GROUP. В проекте загрузчика задайте FIREBASE_DB_URL, UPLOAD_TOKEN и при необходимости LEGACY_GROUP и ARCHIVE_FOLDER_ID. У обоих скриптов должен быть доступ к нужным ресурсам от имени владельца.
+
+Правила Realtime Database находятся в database.rules.json. Текущий клиент использует вход через Google и данные в /s/<uid>. Для чтения Geely требуется подтверждённый аккаунт из списка допуска. Для экспорта отчётов пользователь нажимает «Подключить Таблицу» и выдаёт разрешение Google Sheets выбранной учётной записи.

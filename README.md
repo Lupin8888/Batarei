@@ -6,7 +6,7 @@ Android-приложение показывает заряд телефонов,
 - wear — приложение часов, плитка, четыре источника данных для циферблата и приём обновлений.
 - shared — модель данных, форматы сообщений Wear OS и общие элементы отображения.
 - apps-script — импорт Geely и загрузчик APK для канала обновлений.
-- [Аудит 0.43](docs/audit-v043.md) · [Выпуск 0.44 и ротация подписи](docs/release-v044.md)
+- [Аудит 0.43](docs/audit-v043.md) · [Выпуск 0.44](docs/release-v044.md) · [Battery Intelligence 0.45](docs/release-v045.md)
 
 ## Сборка
 
@@ -17,7 +17,7 @@ Android-приложение показывает заряд телефонов,
     ./gradlew :app:assembleRelease :app:testReleaseUnitTest :wear:testReleaseUnitTest :shared:testReleaseUnitTest
     python3 tools/verify_apks.py app/build/outputs/apk/release/app-release.apk \
       --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
-      --phone 44 0.44 --wear 18 0.18 --wear-apk wear/build/outputs/apk/release/wear-release.apk
+      --phone 45 0.45 --wear 19 0.19 --wear-apk wear/build/outputs/apk/release/wear-release.apk
 
 CI использует временную подпись и проверяет готовые APK.
 

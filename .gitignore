@@ -20,3 +20,4 @@ node_modules/
 dashboard/hub/node_modules/
 dashboard/hub/package-lock.json
 package-lock.json
+dashboard/hub/dist/

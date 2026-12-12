@@ -33,9 +33,10 @@
     <main class="workspace" id="workspace">
       <section class="canvas-panel" aria-label="Рабочий холст">
         <div class="canvas-meta">
-          <div>
+          <div class="canvas-heading">
             <h1 id="canvas-title">Обзор</h1>
             <p id="canvas-subtitle" class="muted">Плотный срез телеметрии · пропуски как gaps</p>
+            <p id="canvas-scope" class="canvas-scope"></p>
           </div>
           <div class="kind-legend" id="kind-legend" aria-label="Типы данных">
             <span class="kind measure">измерение</span>
@@ -44,7 +45,9 @@
             <span class="kind forecast">сценарий</span>
           </div>
         </div>
+        <div class="device-focus" id="device-focus" aria-label="Устройство на графике" hidden></div>
         <div id="chart" class="chart" role="img" aria-label="Основной график"></div>
+        <div class="trend-legend" id="trend-legend" aria-label="Расшифровка трендов"></div>
         <div class="series-toggles" id="series-toggles"></div>
       </section>
 

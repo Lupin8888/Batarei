@@ -258,26 +258,53 @@
     return "#3f8f72";
   }
 
+  /** Hero charge ring without ECharts gauge (common builds omit gauge → empty canvas). */
   function renderArc(dom, value, max, name, color) {
-    const v = value == null ? null : value;
-    chart(dom, {
-      series: [{
-        type: "gauge", startAngle: 210, endAngle: -30, min: 0, max: max || 100,
-        radius: "92%", center: ["50%", "58%"], pointer: { show: false },
-        progress: { show: true, width: 14, itemStyle: { color: color || "#b08d57" } },
-        axisLine: { lineStyle: { width: 14, color: [[1, "rgba(196,210,230,0.1)"]] } },
-        axisTick: { show: false },
-        splitLine: { length: 8, distance: 4, lineStyle: { width: 1, color: "rgba(196,210,230,0.25)" } },
-        axisLabel: { show: false }, anchor: { show: false },
-        detail: {
-          valueAnimation: true, offsetCenter: [0, "4%"],
-          formatter: () => (v == null ? "н/д" : String(Math.round(v * 10) / 10)),
-          color: "#e8eef6", fontSize: 34, fontFamily: "IBM Plex Mono", fontWeight: 600,
-        },
-        title: { offsetCenter: [0, "28%"], color: "#93a0b4", fontSize: 12, fontFamily: "IBM Plex Sans" },
-        data: [{ value: v == null ? 0 : v, name: name || "" }],
-      }],
-    });
+    if (!dom) return;
+    const prev = charts.get(dom);
+    if (prev) {
+      prev.dispose();
+      charts.delete(dom);
+    }
+    clear(dom);
+    const v = value == null ? null : Number(value);
+    const cap = max || 100;
+    const pct = v == null || !Number.isFinite(v) ? 0 : Math.max(0, Math.min(1, v / cap));
+    const stroke = color || "#b08d57";
+    const r = 54;
+    const c = 2 * Math.PI * r;
+    const arcLen = c * 0.75;
+    const dash = arcLen * pct;
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("viewBox", "0 0 140 120");
+    svg.setAttribute("class", "gauge-svg");
+    svg.setAttribute("aria-hidden", "true");
+    function ring(dasharray, strokeColor, opacity) {
+      const circle = document.createElementNS(svgNS, "circle");
+      circle.setAttribute("cx", "70");
+      circle.setAttribute("cy", "68");
+      circle.setAttribute("r", String(r));
+      circle.setAttribute("fill", "none");
+      circle.setAttribute("stroke", strokeColor);
+      circle.setAttribute("stroke-width", "12");
+      circle.setAttribute("stroke-linecap", "round");
+      circle.setAttribute("stroke-dasharray", dasharray);
+      circle.setAttribute("transform", "rotate(135 70 68)");
+      if (opacity != null) circle.setAttribute("stroke-opacity", String(opacity));
+      svg.appendChild(circle);
+    }
+    ring(String(arcLen) + " " + String(c), "rgba(196,210,230,0.12)");
+    ring(String(dash) + " " + String(c), stroke);
+    const readout = el("div", { className: "gauge-readout" }, [
+      el("div", {
+        className: "gauge-value",
+        text: v == null || !Number.isFinite(v) ? "н/д" : String(Math.round(v * 10) / 10),
+      }),
+      el("div", { className: "gauge-name", text: name || "" }),
+    ]);
+    dom.appendChild(svg);
+    dom.appendChild(readout);
   }
 
   function kindTag(kind) {
@@ -495,7 +522,13 @@
     ]));
     ui.stage.appendChild(panel("Ночной расход", el("div", null, [legend, nightBox])));
 
-    renderArc(document.getElementById("gMain"), live ? live.pct : null, 100, live && live.pct != null ? "% заряд" : "", live ? pctColor(live.pct) : "#b08d57");
+    renderArc(
+      document.getElementById("gMain"),
+      live ? live.pct : null,
+      100,
+      live && live.pct != null ? ("% заряд · " + dev.name) : ("заряд · " + dev.name),
+      live ? pctColor(live.pct) : "#b08d57"
+    );
 
     const nightRows = nights;
     const labels = nightRows.map((n) => n.date.slice(5));

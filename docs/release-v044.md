@@ -293,6 +293,5 @@ Google Drive показал действующие папки «Исходник
 - PR #3: https://github.com/Lupin8888/Batarei/pull/3
 - Ветка PR: `cursor/audit-cleanup-v044-331b` (зеркало: `grokbuild/audit-cleanup-v044`)
 - База PR: `cursor/batarei-analytics-v2-f1d3`
-- Итоговый commit аудита (до записи URL PR): `5436fd02755f9a6bdb979755e7f02bc67196a8b8`
-- Коммит с финальной ссылкой на PR #3: см. HEAD ветки после push этого дополнения
+- Итоговый commit: `7993a45615c63806fedfde2836016f67dc1e75e4`
 

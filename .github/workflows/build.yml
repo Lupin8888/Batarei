@@ -2,9 +2,8 @@ name: Verify Android APK
 
 on:
   pull_request:
-    branches: [main]
   push:
-    branches: [main]
+    branches: [main, 'cursor/**']
   workflow_dispatch:
 
 permissions:

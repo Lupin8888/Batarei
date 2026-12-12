@@ -487,7 +487,7 @@
 
   const liveGauges = [
     { deviceId: "dev_fold_a", pct: 76, tempC: 31.2, charging: false, ts: "2026-12-12T15:40:00+03:00" },
-    { deviceId: "dev_phone_a", pct: 66, tempC: 29.8, charging: false, ts: "2026-12-12T15:41:00+03:00" },
+    { deviceId: "dev_phone_a", pct: 64, tempC: 29.8, charging: false, ts: "2026-12-12T15:41:00+03:00" },
     { deviceId: "dev_phone_b", pct: 71, tempC: 32.0, charging: true, ts: "2026-12-12T15:39:00+03:00" },
     { deviceId: "dev_watch_a", pct: 48, tempC: null, charging: false, ts: "2026-12-12T15:20:00+03:00" },
     { deviceId: "dev_watch_b", pct: 52, tempC: null, charging: false, ts: "2026-12-12T15:18:00+03:00" },

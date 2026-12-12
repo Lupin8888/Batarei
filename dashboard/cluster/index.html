@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark" />
+  <title>Кластер · Battery Intelligence</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="vendor/echarts.min.js"></script>
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div class="brand-text">
+          <strong>Кластер</strong>
+          <span class="brand-sub">Battery Intelligence</span>
+        </div>
+      </div>
+      <button type="button" class="icon-btn" id="btnLab" title="Режимы холста" aria-expanded="false">Lab</button>
+      <button type="button" class="icon-btn" id="btnFilters" title="Фильтры">
+        <span class="filter-dot" id="filterDot" hidden></span>
+        Фильтры
+      </button>
+    </header>
+
+    <div class="provenance" id="provenance" role="note"></div>
+
+    <div class="lab-bar" id="labBar" hidden>
+      <button type="button" class="lab-chip" data-lab="primary" aria-pressed="true">Ряд</button>
+      <button type="button" class="lab-chip" data-lab="baseline" aria-pressed="true">Baseline</button>
+      <button type="button" class="lab-chip" data-lab="compare" aria-pressed="false">Cmp</button>
+      <button type="button" class="lab-chip" data-lab="whatif" aria-pressed="false">Σ?</button>
+    </div>
+
+    <main class="stage" id="stage"></main>
+
+    <nav class="dock" id="dock" aria-label="Сценарии"></nav>
+  </div>
+
+  <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+  <aside class="sheet" id="sheet" role="dialog" aria-modal="true" hidden>
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <h2 id="sheetTitle">Фильтры</h2>
+      <button type="button" class="text-btn" id="btnSheetClose">Закрыть</button>
+    </div>
+    <div class="sheet-body" id="sheetBody"></div>
+    <div class="sheet-foot" id="sheetFoot"></div>
+  </aside>
+
+  <div class="toast" id="toast" hidden role="status"></div>
+
+  <script src="../shared/metrics.js"></script>
+  <script src="../shared/demo-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

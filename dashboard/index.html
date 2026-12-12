@@ -2,14 +2,22 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="refresh" content="0; url=concept-a/" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Battery Intelligence · Кластер</title>
-  <link rel="canonical" href="concept-a/" />
+  <link rel="canonical" href="cluster/" />
 </head>
 <body style="background:#0a0c10;color:#e8eef6;font-family:system-ui;padding:24px">
-  <p>Переход к прототипу <a href="concept-a/" style="color:#b08d57">Кластер (Concept A)</a>…</p>
-  <p><a href="concept-b/">Нить</a> · <a href="concept-c/">TraceBench</a> · <a href="nit-chronicle/">nit-chronicle</a> · <a href="tracebench/">tracebench</a></p>
-  <script>location.replace("concept-a/");</script>
+  <p>Переход к итоговому прототипу <a id="go" href="cluster/" style="color:#b08d57">Кластер</a>…</p>
+  <p style="opacity:.7;font-size:13px">
+    <a href="concept-a/" style="color:#93a0b4">A</a> ·
+    <a href="concept-b/" style="color:#93a0b4">Нить</a> ·
+    <a href="concept-c/" style="color:#93a0b4">TraceBench</a> ·
+    <a href="nit-chronicle/" style="color:#93a0b4">nit-chronicle</a> ·
+    <a href="tracebench/" style="color:#93a0b4">tracebench</a>
+  </p>
+  <script>
+    document.getElementById("go").addEventListener("click", function (e) { /* keep link */ });
+    location.replace("cluster/");
+  </script>
 </body>
 </html>

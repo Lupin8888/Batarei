@@ -73,8 +73,61 @@ object Sheet {
             v("hold"), v("care"), v("cal"), v("capEst"), r.optInt("cyc", -1).let { if (it < 0) "нет данных" else it }, v("ver")))
     }
 
-    private fun append(tok: String, rows: List<JSONArray>): Pair<Int, String> = try {
-        val range = URLEncoder.encode("'Зарядки'!A1", "UTF-8")
+    /** Значения строки сводного отчёта для листа «Сводка» (день / неделя / месяц). */
+    internal fun summaryValues(dev: String, owner: String, report: PeriodReport, nowMs: Long = System.currentTimeMillis()): List<Any> {
+        fun opt(v: Any?): Any = v ?: ""
+        return listOf(
+            dt.format(Date(nowMs)),
+            literalLabel(dev),
+            literalLabel(owner),
+            report.period.label,
+            report.daysWithData,
+            report.chargeCount,
+            report.totalChargedMah,
+            report.equivalentCycles,
+            opt(report.avgPowerW),
+            opt(report.peakPowerW),
+            opt(report.avgChargeSpeedPctPerHour),
+            opt(report.avgNightDrainPctPerHour),
+            opt(report.deepSleepRatio?.let { kotlin.math.round(it * 100).toInt() }),
+            opt(report.minTempC),
+            opt(report.maxTempC),
+            opt(report.avgCareScore),
+            opt(report.health.measuredHardwareCycles ?: "нет данных"),
+            opt(report.health.estimatedCapacityMah),
+            opt(report.health.sohPct),
+            report.health.confidence.label,
+            BuildConfig.VERSION_NAME,
+        )
+    }
+
+    /** Строка сводного отчёта для листа «Сводка» (день / неделя / месяц). */
+    internal fun summaryRow(dev: String, owner: String, report: PeriodReport, nowMs: Long = System.currentTimeMillis()): JSONArray =
+        JSONArray(summaryValues(dev, owner, report, nowMs))
+
+    /** Выгрузка сводного отчёта в лист «Сводка» (по кнопке в экране аналитики). */
+    fun pushSummary(c: Context, report: PeriodReport): String {
+        if (!connected(c) || id.isBlank()) return "Таблица не подключена"
+        var tok = token(c) ?: return status(c).ifEmpty { "Нет разрешения на Google Таблицу" }
+        val payload = listOf(summaryRow(Cfg.sourceName(c), Cfg.ownerName(c), report))
+        var res = appendToSheet(tok, "'Сводка'!A1", payload)
+        if (res.first == 401) {
+            try { GoogleAuthUtil.clearToken(c, tok) } catch (_: Exception) { }
+            tok = token(c) ?: return "Нет разрешения на Google Таблицу"
+            res = appendToSheet(tok, "'Сводка'!A1", payload)
+        }
+        return if (res.first in 200..299) {
+            "Сводка (${report.period.label}) отправлена в лист «Сводка»"
+        } else {
+            "Ошибка ${res.first}: ${res.second}"
+        }
+    }
+
+    private fun append(tok: String, rows: List<JSONArray>): Pair<Int, String> =
+        appendToSheet(tok, "'Зарядки'!A1", rows)
+
+    private fun appendToSheet(tok: String, sheetRange: String, rows: List<JSONArray>): Pair<Int, String> = try {
+        val range = URLEncoder.encode(sheetRange, "UTF-8")
         val u = URL("https://sheets.googleapis.com/v4/spreadsheets/$id/values/$range:append?valueInputOption=USER_ENTERED&insertDataOption=OVERWRITE")
         val h = u.openConnection() as HttpURLConnection
         h.requestMethod = "POST"; h.doOutput = true; h.connectTimeout = 20_000; h.readTimeout = 30_000

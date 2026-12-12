@@ -75,13 +75,20 @@ object WearUpdate {
 
             val pi = pm.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            params.setAppPackageName(c.packageName)
             if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
             val id = pi.createSession(params)
-            pi.openSession(id).use { s ->
-                s.openWrite("batarei-watch.apk", 0, f.length()).use { out -> f.inputStream().use { it.copyTo(out) }; s.fsync(out) }
-                val cb = PendingIntent.getBroadcast(c, 2, Intent(c, WatchInstallReceiver::class.java),
-                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-                s.commit(cb.intentSender)
+            var committed = false
+            try {
+                pi.openSession(id).use { s ->
+                    s.openWrite("batarei-watch.apk", 0, f.length()).use { out -> f.inputStream().use { it.copyTo(out) }; s.fsync(out) }
+                    val cb = PendingIntent.getBroadcast(c, id, Intent(c, WatchInstallReceiver::class.java),
+                        PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                    s.commit(cb.intentSender)
+                    committed = true
+                }
+            } finally {
+                if (!committed) runCatching { pi.abandonSession(id) }
             }
         } catch (e: Exception) { setStatus(c, "ошибка установки: ${e.message}"); notify(c, "Обновление не установлено", e.message ?: "ошибка", null) }
     }

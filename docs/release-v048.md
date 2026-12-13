@@ -27,4 +27,11 @@ python3 tools/verify_apks.py … --phone 48 0.48 --wear 19 0.19
 
 ## Публикация OTA
 
-Требуется производственный `BATAREI_KEYSTORE` (тот же сертификат, что 0.47). CI-ключ подходит только для чистой установки / проверки пайплайна, не для обновления уже установленных устройств.
+**Опубликовано 13.12.2026 (Europe/Moscow):** `/app` → code **48** / name **0.48**, подпись как у 0.47 (`d7912056…`).
+
+- OTA Drive: `batarei-v0.48.apk` id `1O6Mt2FdsgVQn-GVkDPpp5TBlBlw8hDZF` (sha256 `e649291e…a49eb9`)
+- Архив телефон: `batarei-phone-v0.48.apk` id `1HXkI4pNtQUFCnjGN5PE7VRaMIHjAlwQ8`
+- Архив часы: `batarei-watch-v0.19.apk` id `1R_Grmf4pAglN5i_pJUCCpi1Zza-aXnry` (sha256 `7d210868…c3e3a4`)
+- Исходники: `gauges-v0.48.zip` id `1cZYmJFMYR83PxNEvg5wvmThm8us1W-xp` (sha256 `fabf1290…3c40b`, Git `07f003e`)
+
+Uploader: Script Properties + deployment v4; `publish.py` + byte-check Drive → `setApp`.

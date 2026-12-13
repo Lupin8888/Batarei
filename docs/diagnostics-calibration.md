@@ -1,5 +1,7 @@
 # Диагностика и калибровка (ТЗ §5)
 
+> С 0.48 основной UI — **Calibration Lab** (`CalibrationLabActivity`). Этот документ описывает ядро 0.47+; см. также `calibration-lab-architecture.md`, `calibration-lab-algorithms.md`.
+
 ## Hold-отсев
 `ChargeMath.MAX_CAL_HOLD_RATIO = 0.35`. Сессии вроде ZF8 (hold ≈89%) → `CalibrationDecision.Reject`; k не обновляется. Проверка: `CalibrationHealth.verifyHoldGate`.
 

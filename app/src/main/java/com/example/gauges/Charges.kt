@@ -159,6 +159,10 @@ object Charges {
             is CalibrationDecision.Reject -> {
                 val note = "без калибровки: ${decision.reason}"
                 Cfg.p(c).edit().putString("lastCalNote", note).apply()
+                CalibrationPassport.recordReject(
+                    c, reason = decision.reason, source = "auto",
+                    holdRatio = holdRatio, dccMah = dcc, deltaPct = deltaPct,
+                )
                 return note
             }
             is CalibrationDecision.Accept -> {
@@ -170,6 +174,7 @@ object Charges {
                 if (old.fp.isNotEmpty() && old.fp != Build.FINGERPRINT) {
                     old = Cal(0, 1, emptyList(), 0, Build.FINGERPRINT)
                     note = "Android обновился — калибровка заново; "
+                    CalibrationPassport.markRecheckRequired(c, "Обновление Android — история k сброшена")
                 }
                 if (old.known && (old.unit != unit || old.sign != sign)) note += "единицы/знак сменились; "
                 val off = old.known && abs(k / old.k - 1) > 0.25
@@ -177,10 +182,26 @@ object Charges {
                 // выброс не портит медиану, пока не повторится трижды подряд (тогда это новая норма)
                 val ks = if (off && bad < 3) old.ks else (old.ks + k).takeLast(10)
                 val n = Cal(unit, sign, ks, bad, Build.FINGERPRINT)
+                val applied = !(off && bad < 3)
                 Cfg.p(c).edit().putString(CAL, n.toJson().toString()).putString(
                     "lastCalNote",
                     note + "${if (unit == 1000) "мкА" else "мА"} ×${"%.2f".format(k)}",
                 ).apply()
+                if (applied) {
+                    CalibrationPassport.recordAccept(
+                        c, unit, sign, n.k, ks, "auto",
+                        note + "${if (unit == 1000) "мкА" else "мА"} ×${"%.2f".format(k)}",
+                        holdRatio = holdRatio, dccMah = dcc, deltaPct = deltaPct,
+                    )
+                } else {
+                    CalibrationPassport.recordReject(
+                        c,
+                        reason = "выброс ×${"%.2f".format(k)} (откл. ${(100 * (k / old.k - 1)).roundToInt()}%, bad=$bad/3) — медиана не изменена",
+                        source = "auto-outlier",
+                        holdRatio = holdRatio, dccMah = dcc, deltaPct = deltaPct,
+                        k = k, unit = unit, sign = sign,
+                    )
+                }
                 return note + "${if (unit == 1000) "мкА" else "мА"} ×${"%.2f".format(k)}" +
                     (if (off) " (откл. ${(100 * (k / old.k - 1)).roundToInt()}%)" else "") +
                     (if (bad >= 3) " — калибровка сбилась" else "")

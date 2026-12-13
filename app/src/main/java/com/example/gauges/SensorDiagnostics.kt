@@ -125,8 +125,11 @@ object SensorDiagnostics {
             designCapacityMah = Reports.designCapacityMah(c),
             model = Build.MODEL,
         )
-        // Тик активной калибровочной сессии
-        if (CalibrationSession.load(c).active) {
+        // Тик активной калибровочной сессии / мастера Lab
+        val guided = GuidedCalibration.load(c)
+        if (guided.step == GuidedCalibration.Step.COLLECT || guided.step == GuidedCalibration.Step.CONTROL) {
+            GuidedCalibration.tick(c, pct, cc, st, cur, temp, mv)
+        } else if (CalibrationSession.load(c).active) {
             CalibrationSession.tick(c, pct, cc, st, cur, dtMs = 2_000L)
         }
         val session = CalibrationSession.progress(c)

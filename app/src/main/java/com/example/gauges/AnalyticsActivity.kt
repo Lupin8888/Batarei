@@ -529,9 +529,9 @@ class AnalyticsActivity : ComponentActivity() {
                         ) { Text("В Firebase") }
                     }
                     OutlinedButton(
-                        onClick = { startActivity(android.content.Intent(c, DiagnosticsActivity::class.java)) },
+                        onClick = { startActivity(android.content.Intent(c, CalibrationLabActivity::class.java)) },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Диагностика датчиков ›") }
+                    ) { Text("Calibration Lab ›") }
                 }
                 if (actionMsg.isNotEmpty()) {
                     Text(actionMsg, style = MaterialTheme.typography.bodySmall)

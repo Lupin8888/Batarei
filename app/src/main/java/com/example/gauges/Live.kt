@@ -226,6 +226,7 @@ class LiveService : Service() {
             Journal.onBattery(c, i)
             Reports.recordSample(c, snap)
             Charges.sample(c, snap)   // отчёт о зарядке и «Критично» (0.41)
+            GuidedCalibration.tick(c, snap.pct, snap.cc, snap.st, snap.cur, snap.t, snap.mv, snap.ts)
             ensureSampler()
             val prev = sentMe
             // температура уходит на виджет сразу, как только меняется видимая цифра (0.40; раньше — шаг 1 °C от отправленной)
@@ -300,7 +301,12 @@ class LiveService : Service() {
                     val snap = Journal.snapshot(this@LiveService, "tick")
                     if (Journal.on(this@LiveService)) Journal.tick(this@LiveService)
                     Reports.recordSample(this@LiveService, snap)
-                    if (snap.plug > 0) Charges.sample(this@LiveService, snap) else {
+                    if (snap.plug > 0) {
+                        Charges.sample(this@LiveService, snap)
+                        GuidedCalibration.tick(
+                            this@LiveService, snap.pct, snap.cc, snap.st, snap.cur, snap.t, snap.mv, snap.ts,
+                        )
+                    } else {
                         plugged = false
                         Charges.closeIfDone(this@LiveService)
                     }

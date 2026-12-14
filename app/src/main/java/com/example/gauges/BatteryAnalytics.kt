@@ -148,6 +148,8 @@ data class HealthAssessment(
     val confidence: Confidence,
     val designCapacityMah: Int?,
     val sohPct: Double?,
+    /** ok | unreliable | missing — SoH >105% обычно ошибка паспорта/%, не «сверхздоровье». */
+    val sohQuality: String = "missing",
     val trendMahPerCharge: Double?,
 )
 
@@ -545,6 +547,7 @@ object BatteryAnalytics {
                 confidence = Confidence.INSUFFICIENT,
                 designCapacityMah = design,
                 sohPct = null,
+                sohQuality = "missing",
                 trendMahPerCharge = null,
             )
         }
@@ -560,7 +563,7 @@ object BatteryAnalytics {
             values.size >= 3 && relSpread <= 0.15 -> Confidence.MEDIUM
             else -> Confidence.LOW
         }
-        val soh = design?.let { ChargeMath.round1(median * 100.0 / it).coerceIn(10.0, 120.0) }
+        val soh = design?.let { ChargeMath.round1(median * 100.0 / it).coerceIn(10.0, 130.0) }
         val trend = if (values.size >= 6) {
             val half = values.size / 2
             val firstMed = medianOf(values.take(half).sorted())
@@ -577,6 +580,7 @@ object BatteryAnalytics {
             confidence = confidence,
             designCapacityMah = design,
             sohPct = soh,
+            sohQuality = DevicePassport.sohQuality(soh),
             trendMahPerCharge = trend,
         )
     }

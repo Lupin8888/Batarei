@@ -211,6 +211,42 @@ class CalibrationLabTest {
         assertTrue(com.example.gauges.shared.fbKey("id_abc123").startsWith("id_"))
     }
 
+    @Test
+    fun foldPassportSuggests4400AndSohUnreliableAbove105() {
+        assertEquals(4400, DevicePassport.suggestMah("SM-F946B"))
+        assertEquals(4400, DevicePassport.suggestMah("ZF8"))
+        assertEquals(5000, DevicePassport.suggestMah("SM-S918B"))
+        assertEquals("unreliable", DevicePassport.sohQuality(125.1))
+        assertEquals("ok", DevicePassport.sohQuality(92.7))
+        val a = CapacityLab.assess(
+            listOf(charge(40, 75, 1800, 5000), charge(20, 60, 1900, 5050), charge(25, 70, 2100, 4980)),
+            designCapacityMah = 4000,
+        )
+        assertEquals("unreliable", a.sohQuality)
+        assertTrue(a.guidance.any { it.contains("недостоверен", ignoreCase = true) })
+    }
+
+    @Test
+    fun chargerAggIncludesShiftedTypesInSum() {
+        val base = ChargeRecord(
+            start = 1, end = 2, durationMin = 40,
+            pct0 = 40, pct1 = 80, pctMax = 80, mah = 1800, type = "провод (сеть)",
+            avgW = 10.0, peakW = 20.0, peakA = 3.0, speedPctPerHour = 50.0,
+            tmin = 28.0, tmax = 34.0, hold = "", care = 95, calText = "ok",
+            calKnown = true, capEst = 4500, cyc = -1, ver = "0.49",
+        )
+        val shifted = base.copy(start = 3, type = "провод (сеть) (смена)", avgW = 8.0)
+        val wirelessShift = base.copy(start = 5, type = "беспроводная (смена)", avgW = 6.0)
+        assertEquals("провод (сеть)", ChargerLab.baseType("провод (сеть) (смена)"))
+        val merged = ChargerLab.aggregateByType(listOf(base, shifted, wirelessShift), mergeShifted = true)
+        assertEquals(2, merged["провод (сеть)"]!!.sessionCount)
+        assertEquals(1, merged["беспроводная"]!!.sessionCount)
+        assertEquals(3, merged.values.sumOf { it.sessionCount })
+        val exact = ChargerLab.aggregateByType(listOf(base, shifted), mergeShifted = false)
+        assertEquals(1, exact["провод (сеть)"]!!.sessionCount)
+        assertEquals(1, exact["провод (сеть) (смена)"]!!.sessionCount)
+    }
+
     private fun charge(pct0: Int, pct1: Int, mah: Int, est: Int) = ChargeRecord(
         start = pct0 * 1000L, end = pct1 * 1000L, durationMin = 40,
         pct0 = pct0, pct1 = pct1, pctMax = pct1, mah = mah, type = "провод (сеть)",

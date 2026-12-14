@@ -34,6 +34,8 @@ object CapacityLab {
         val designMah: Int?,
         /** Отношение медианы к паспорту — оценка, не измерение SOH. */
         val sohEstimatePct: Double?,
+        /** ok | unreliable | missing */
+        val sohQuality: String = "missing",
         val disclaimer: String,
         val guidance: List<String>,
     )
@@ -84,6 +86,7 @@ object CapacityLab {
                 confidence = Confidence.INSUFFICIENT,
                 designMah = design,
                 sohEstimatePct = null,
+                sohQuality = "missing",
                 disclaimer = DISCLAIMER,
                 guidance = listOf(
                     "Нужно ≥$MIN_SAMPLES зарядок с приростом ≥$MIN_DELTA_PCT% и положительным Δcc.",
@@ -105,6 +108,7 @@ object CapacityLab {
             else -> Confidence.LOW
         }
         val sohEst = design?.let { ChargeMath.round1(median * 100.0 / it).coerceIn(10.0, 130.0) }
+        val quality = DevicePassport.sohQuality(sohEst)
         return Assessment(
             samples = samples.takeLast(30),
             usableCount = values.size,
@@ -114,11 +118,12 @@ object CapacityLab {
             confidence = confidence,
             designMah = design,
             sohEstimatePct = sohEst,
+            sohQuality = quality,
             disclaimer = DISCLAIMER,
             guidance = buildList {
                 if (design == null) add("Укажите паспортную ёмкость — иначе доступна только абсолютная оценка мАч.")
-                if (sohEst != null && sohEst > 105) {
-                    add("Оценка >105% паспорта чаще значит погрешность шкалы %/счётчика, а не «сверхздоровье» АКБ.")
+                if (quality == "unreliable") {
+                    add("SoH недостоверен (>105% или <50%): проверьте паспортную ёмкость модели (Fold/ZF8 ≈ 4400 мАч) и калибровку тока.")
                 }
                 if (rel > 0.15) add("Большой разброс — копите ещё сессии в похожих условиях (без длинного hold).")
                 if (isEmpty()) add("Продолжайте обычное использование; пересчёт медианы обновится автоматически.")

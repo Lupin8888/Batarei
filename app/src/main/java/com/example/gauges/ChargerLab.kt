@@ -122,6 +122,24 @@ object ChargerLab {
         )
     }
 
+    /** Базовый тип без суффикса « (смена)» — для SUM/сводки, чтобы не терять сессии. */
+    fun baseType(type: String): String =
+        type.removeSuffix(" (смена)").trim().ifBlank { type }
+
+    /**
+     * Агрегация по типам ЗУ: учитывает и «провод (сеть) (смена)», и «беспроводная (смена)».
+     * @param mergeShifted true — сливать «… (смена)» в базовый тип (итог = числу сессий).
+     */
+    fun aggregateByType(
+        charges: List<ChargeRecord>,
+        mergeShifted: Boolean = true,
+    ): Map<String, TypeProfile> {
+        val grouped = charges.groupBy { if (mergeShifted) baseType(it.type) else it.type.trim() }
+        return grouped.mapValues { (label, list) ->
+            profile(label, list.map { metricsFrom(it) })!!
+        }
+    }
+
     fun compare(charges: List<ChargeRecord>, externals: Map<Long, ExternalMeter> = emptyMap()): Comparison {
         val all = charges.map { metricsFrom(it, externals[it.start]) }
         val wiredSessions = all.filter { it.wired }

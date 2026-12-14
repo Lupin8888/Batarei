@@ -401,7 +401,7 @@ class CalibrationLabActivity : ComponentActivity() {
     @Composable
     private fun CapacityTab(charges: List<ChargeRecord>) {
         val c = this
-        val design = Reports.designCapacityMah(c)
+        val design = DevicePassport.ensureDesignCapacity(c)
         val a = CapacityLab.assess(charges, design)
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -413,9 +413,12 @@ class CalibrationLabActivity : ComponentActivity() {
                     else "Недостаточно данных (${a.usableCount}/${CapacityLab.MIN_SAMPLES})",
                 )
                 a.sohEstimatePct?.let {
+                    val q = if (a.sohQuality == "unreliable") " · недостоверно" else ""
                     Text(
-                        "Отношение к паспорту: ${"%.1f".format(it)}% (оценка, не физ. SOH)",
+                        "Отношение к паспорту${design?.let { " ($it мАч)" } ?: ""}: ${"%.1f".format(it)}%$q",
                         style = MaterialTheme.typography.bodySmall,
+                        color = if (a.sohQuality == "unreliable") MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurface,
                     )
                 }
                 a.guidance.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }

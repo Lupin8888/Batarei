@@ -73,7 +73,7 @@ class AnalyticsActivity : ComponentActivity() {
         val c = this
         val scope = rememberCoroutineScope()
         var period by remember { mutableStateOf(ReportPeriod.WEEK) }
-        var designCap by remember { mutableStateOf(Reports.designCapacityMah(c)) }
+        var designCap by remember { mutableStateOf(DevicePassport.ensureDesignCapacity(c)) }
         var showDesignDialog by remember { mutableStateOf(false) }
         var samples by remember { mutableStateOf<List<BatterySample>>(emptyList()) }
         var report by remember { mutableStateOf<PeriodReport?>(null) }
@@ -160,8 +160,8 @@ class AnalyticsActivity : ComponentActivity() {
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "Укажите номинальную ёмкость аккумулятора модели (например, 5000 для S23 Ultra). " +
-                                "Используется только для расчёта ориентировочного SOH при наличии ≥ 3 зарядок от +30 %.",
+                            "Номинал модели: S23 Ultra ≈ 5000, Fold/ZF8 ≈ 4400 мАч. " +
+                                "Нужен для ориентировочного SOH (≥ 3 зарядок от +30 %). Неверное значение даёт SoH >100%.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         OutlinedTextField(
@@ -442,11 +442,24 @@ class AnalyticsActivity : ComponentActivity() {
                             )
                             MetricLine("Уверенность оценки", h.confidence.label, DataOrigin.ESTIMATED)
                             if (h.sohPct != null && h.designCapacityMah != null) {
+                                val sohLabel = if (h.sohQuality == "unreliable") {
+                                    "%.1f %% · недостоверно".format(h.sohPct)
+                                } else {
+                                    "%.1f %%".format(h.sohPct)
+                                }
                                 MetricLine(
                                     "Ориентировочный SOH (от ${h.designCapacityMah} мАч)",
-                                    "%.1f %%".format(h.sohPct),
+                                    sohLabel,
                                     DataOrigin.ESTIMATED,
                                 )
+                                if (h.sohQuality == "unreliable") {
+                                    Text(
+                                        "SoH >105% или <50% обычно из‑за неверного паспорта или шкалы %, а не «сверхздоровья». " +
+                                            "Fold/ZF8 ≈ 4400 мАч.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
                             } else {
                                 Text(
                                     "Чтобы рассчитать ориентировочный SOH (%), задайте паспортную ёмкость модели.",
@@ -529,9 +542,9 @@ class AnalyticsActivity : ComponentActivity() {
                         ) { Text("В Firebase") }
                     }
                     OutlinedButton(
-                        onClick = { startActivity(android.content.Intent(c, DiagnosticsActivity::class.java)) },
+                        onClick = { startActivity(android.content.Intent(c, CalibrationLabActivity::class.java)) },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Диагностика датчиков ›") }
+                    ) { Text("Calibration Lab ›") }
                 }
                 if (actionMsg.isNotEmpty()) {
                     Text(actionMsg, style = MaterialTheme.typography.bodySmall)

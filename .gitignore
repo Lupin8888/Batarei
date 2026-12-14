@@ -4,7 +4,10 @@ local.properties
 firebase.properties
 *.jks
 *.keystore
+keystore/
 *.apk
+firebase.properties.local
+**/google-services.json
 __pycache__/
 *.pyc
 .kotlin/

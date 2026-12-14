@@ -55,9 +55,27 @@
       name: "Тип ЗУ",
       unit: "enum",
       status: "app",
-      enum: ["провод (сеть)", "провод (USB)", "беспроводная", "док", "—"],
+      enum: [
+        "провод (сеть)",
+        "провод (сеть) (смена)",
+        "провод (USB)",
+        "провод (USB) (смена)",
+        "беспроводная",
+        "беспроводная (смена)",
+        "док",
+        "док (смена)",
+        "—",
+      ],
+      note: "Суффикс « (смена)» = смена типа в сессии; в SUM сводки сливать в базовый тип",
     },
-    "session.avgW": { id: "session.avgW", name: "Средняя мощность", unit: "W", status: "app", source: "Charges.avgW" },
+    "session.avgW": {
+      id: "session.avgW",
+      name: "Средняя мощность",
+      unit: "W",
+      status: "app",
+      source: "Charges.avgW",
+      note: "Нетто на АКБ (ток×U), не номинал ЗУ; при hold/разряде может быть низким или отрицательным",
+    },
     "session.peakW": { id: "session.peakW", name: "Пик мощности", unit: "W", status: "app", source: "Charges.peakW" },
     "session.peakA": { id: "session.peakA", name: "Пик тока", unit: "A", status: "app", source: "Charges.peakA" },
     "session.tMin": { id: "session.tMin", name: "T мин", unit: "°C", status: "app", missing: null },
@@ -95,7 +113,23 @@
       unit: "%",
       status: "derived",
       formula: "capEstMedian / passportMah * 100",
-      note: "Нет в Charges.kt; не публиковать без паспорта и флага калибровки",
+      note: "Fold/ZF8 passport ≈ 4400; >105% → sohQuality=unreliable",
+      missing: null,
+    },
+    "metric.sohQuality": {
+      id: "metric.sohQuality",
+      name: "Качество SoH",
+      unit: "enum",
+      status: "derived",
+      enum: ["ok", "unreliable", "missing"],
+      formula: "soh > 105 || soh < 50 → unreliable",
+    },
+    "metric.passportMah": {
+      id: "metric.passportMah",
+      name: "Паспортная ёмкость",
+      unit: "mAh",
+      status: "app",
+      note: "S23≈5000, Fold/ZF8≈4400; не путать с capEst",
       missing: null,
     },
     "metric.nightDrainRate": {
@@ -212,6 +246,72 @@
     return Math.round((capEstMedian / passportMah) * 1000) / 10;
   }
 
+  /** ok | unreliable | missing */
+  function sohQuality(sohPct) {
+    if (sohPct == null || Number.isNaN(sohPct)) return "missing";
+    if (sohPct > 105 || sohPct < 50) return "unreliable";
+    return "ok";
+  }
+
+  /** Паспорт по модели (зеркало DevicePassport). */
+  function suggestPassportMah(model) {
+    const m = String(model || "").toLowerCase();
+    if (/fold|sm-f9|sm-f8|zf|f946|f956|f936/.test(m)) return 4400;
+    if (/s23|sm-s91|sm-s71|s24|sm-s92/.test(m)) return 5000;
+    return null;
+  }
+
+  /** Базовый тип без « (смена)» — чтобы SUM сессий = числу строк. */
+  function baseChargerType(type) {
+    const t = String(type || "").trim();
+    return t.endsWith(" (смена)") ? t.slice(0, -" (смена)".length).trim() : t;
+  }
+
+  /**
+   * Агрегация по типам ЗУ. mergeShifted=true сливает «… (смена)» в базовый тип.
+   * @returns {Record<string, { count: number, avgW: number|null, peakW: number|null }>}
+   */
+  function aggregateChargerTypes(sessions, mergeShifted) {
+    const merge = mergeShifted !== false;
+    const buckets = Object.create(null);
+    for (const s of sessions || []) {
+      const key = merge ? baseChargerType(s.type || s.chargerType) : String(s.type || s.chargerType || "—").trim();
+      if (!buckets[key]) buckets[key] = { count: 0, sumW: 0, nW: 0, peakW: null };
+      const b = buckets[key];
+      b.count += 1;
+      const w = s.avgW;
+      if (w != null && !Number.isNaN(w) && w > 0) {
+        b.sumW += w;
+        b.nW += 1;
+      }
+      const peak = s.peakW;
+      if (peak != null && !Number.isNaN(peak)) {
+        b.peakW = b.peakW == null ? peak : Math.max(b.peakW, peak);
+      }
+    }
+    const out = Object.create(null);
+    for (const k of Object.keys(buckets)) {
+      const b = buckets[k];
+      out[k] = {
+        count: b.count,
+        avgW: b.nW ? Math.round((b.sumW / b.nW) * 10) / 10 : null,
+        peakW: b.peakW,
+      };
+    }
+    return out;
+  }
+
+  /**
+   * Ср. мощность «зарядки» без чистого hold: иначе ночной hold тянет avg вниз.
+   * @returns {number|null}
+   */
+  function chargingAvgW(session) {
+    if (!session || !isActiveCharge(session)) return null;
+    const w = session.avgW;
+    if (w == null || Number.isNaN(w) || w <= 0) return null;
+    return w;
+  }
+
   /** Ночной расход %/ч; gaps → null. */
   function nightDrainRate(pctStart, pctEnd, hours) {
     if (pctStart == null || pctEnd == null || hours == null || hours <= 0) return null;
@@ -244,7 +344,7 @@
   }
 
   return {
-    version: "shared-v1",
+    version: "shared-v2",
     METRICS,
     PLUG_TEXT,
     plugText,
@@ -254,6 +354,11 @@
     careScore,
     median,
     computeSoh,
+    sohQuality,
+    suggestPassportMah,
+    baseChargerType,
+    aggregateChargerTypes,
+    chargingAvgW,
     nightDrainRate,
     isActiveCharge,
     tempColorClass,

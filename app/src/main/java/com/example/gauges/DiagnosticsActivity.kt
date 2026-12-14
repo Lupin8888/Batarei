@@ -56,6 +56,10 @@ class DiagnosticsActivity : ComponentActivity() {
                 "${snap.deviceName} · ${snap.model} · Android ${snap.androidRelease} · приложение ${snap.appVersion}",
                 style = MaterialTheme.typography.bodySmall,
             )
+            OutlinedButton(
+                onClick = { startActivity(android.content.Intent(c, CalibrationLabActivity::class.java)) },
+                Modifier.fillMaxWidth(),
+            ) { Text("Открыть Calibration Lab ›") }
             Text(
                 "Обновлено ${fmt.format(Date(snap.capturedAt))} · схема аналитики v${snap.schemaVersion}",
                 style = MaterialTheme.typography.bodySmall,

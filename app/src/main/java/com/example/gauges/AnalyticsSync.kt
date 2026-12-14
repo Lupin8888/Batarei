@@ -80,6 +80,7 @@ object AnalyticsSync {
             "appVer" to BuildConfig.VERSION_NAME,
             "appCode" to BuildConfig.VERSION_CODE,
             "cal" to calText,
+            "passport" to CalibrationPassport.toSyncMap(c),
             "caps" to mapOf(
                 "pct" to caps.hasPercent,
                 "temp" to caps.hasTemperature,

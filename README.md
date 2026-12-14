@@ -6,7 +6,7 @@ Android-приложение показывает заряд телефонов,
 - wear — приложение часов, плитка, четыре источника данных для циферблата и приём обновлений.
 - shared — модель данных, форматы сообщений Wear OS и общие элементы отображения.
 - apps-script — импорт Geely и загрузчик APK для канала обновлений.
-- [Аудит 0.43](docs/audit-v043.md) · [Выпуск 0.44](docs/release-v044.md) · [Battery Intelligence 0.45](docs/release-v045.md) · [Calibration Lab 0.48](docs/release-v048.md)
+- [Аудит 0.43](docs/audit-v043.md) · [0.44](docs/release-v044.md) · [0.45](docs/release-v045.md) · [0.47](docs/release-v047.md) · [Calibration Lab 0.48](docs/release-v048.md) · [0.49](docs/release-v049.md) · [Безопасность (без ломки OTA)](docs/security-mitigations-049.md) · [Calibration Lab 0.48](docs/release-v048.md)
 
 ## Сборка
 
@@ -17,7 +17,7 @@ Android-приложение показывает заряд телефонов,
     ./gradlew :app:assembleRelease :app:testReleaseUnitTest :wear:testReleaseUnitTest :shared:testReleaseUnitTest
     python3 tools/verify_apks.py app/build/outputs/apk/release/app-release.apk \
       --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
-      --phone 45 0.45 --wear 19 0.19 --wear-apk wear/build/outputs/apk/release/wear-release.apk
+      --phone 49 0.49 --wear 19 0.19 --wear-apk wear/build/outputs/apk/release/wear-release.apk
 
 CI использует временную подпись и проверяет готовые APK.
 

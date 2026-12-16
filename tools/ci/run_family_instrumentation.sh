@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
-# CI: grantbind (hard-fail) + connectedDebugAndroidTest + pull widget-host evidence.
+# CI: install APKs → grantbind (hard-fail) → connectedDebugAndroidTest → pull evidence.
 # Invoked as a single script line by android-emulator-runner (per-line sh -c breaks if/fi).
+# grantbind MUST run after the package is installed; pre-install grantbind is a no-op.
 set -euo pipefail
 
 ART="${RUNNER_TEMP:-/tmp}/widget-host-artifacts"
 mkdir -p "$ART"
+PKG=com.example.gauges
 
-echo "== grantbind (hard-fail, no || true) =="
-if adb shell appwidget grantbind --package com.example.gauges --user 0; then
+echo "== assemble + install debug APKs =="
+./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+adb install -r -t app/build/outputs/apk/debug/app-debug.apk
+adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+
+echo "== grantbind AFTER install (hard-fail, no || true) =="
+if adb shell appwidget grantbind --package "$PKG" --user 0; then
   echo "grantbind via appwidget: ok"
-elif adb shell cmd appwidget grantbind --package com.example.gauges --user 0; then
+elif adb shell cmd appwidget grantbind --package "$PKG" --user 0; then
   echo "grantbind via cmd appwidget: ok"
 else
-  echo "FATAL: grantbind failed for com.example.gauges"
+  echo "FATAL: grantbind failed for $PKG after install"
   exit 1
 fi
 

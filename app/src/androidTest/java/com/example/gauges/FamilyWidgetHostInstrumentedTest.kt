@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import android.view.View
 import androidx.test.core.app.ActivityScenario
@@ -52,6 +53,8 @@ class FamilyWidgetHostInstrumentedTest {
         Cfg.p(c).edit().clear().apply()
         artifactDir = File(c.getExternalFilesDir(null), "widget-host").apply { mkdirs() }
         artifactDir.listFiles()?.forEach { it.delete() }
+        // Grant after APK install (CI also grantbinds post-install; connected* may reinstall).
+        grantBindPermissionOrFail()
     }
 
     @After
@@ -103,9 +106,11 @@ class FamilyWidgetHostInstrumentedTest {
 
         var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
         scenario!!.onActivity { activity ->
+            // Re-grant on the UI thread right before bind (survives connected* reinstall).
+            grantBindPermissionOrFail()
             appWidgetId = activity.host.allocateAppWidgetId()
             val bound = try {
-                am.bindAppWidgetIdIfAllowed(appWidgetId, provider)
+                AppWidgetManager.getInstance(activity).bindAppWidgetIdIfAllowed(appWidgetId, provider)
             } catch (e: Exception) {
                 activity.host.deleteAppWidgetId(appWidgetId)
                 failGate("bindAppWidgetIdIfAllowed threw ${e.javaClass.simpleName}: ${e.message}")
@@ -113,9 +118,8 @@ class FamilyWidgetHostInstrumentedTest {
             if (!bound) {
                 activity.host.deleteAppWidgetId(appWidgetId)
                 failGate(
-                    "bindAppWidgetIdIfAllowed returned false for $provider. " +
-                        "CI must run `adb shell appwidget grantbind --package com.example.gauges --user 0` " +
-                        "and fail if grantbind fails (no || true).",
+                    "bindAppWidgetIdIfAllowed returned false for $provider after post-install grantbind. " +
+                        "Placed-widget gate cannot be proved on this emulator.",
                 )
             }
             val opts = Bundle().apply {
@@ -305,6 +309,39 @@ class FamilyWidgetHostInstrumentedTest {
         File(artifactDir, "evidence.log").writeText(
             "PASS appWidgetId=$appWidgetId dig81=$dig81 dig22=$dig22 digOffline=$digOffline\n",
         )
+    }
+
+    /** Shell grantbind via UiAutomation; must run while [c.packageName] is installed. */
+    private fun grantBindPermissionOrFail() {
+        val pkg = c.packageName
+        val cmds = listOf(
+            "appwidget grantbind --package $pkg --user 0",
+            "cmd appwidget grantbind --package $pkg --user 0",
+        )
+        var lastOut = ""
+        var ok = false
+        for (cmd in cmds) {
+            lastOut = shell(cmd)
+            Log.i(TAG, "grantbind cmd='$cmd' out='$lastOut'")
+            // Command returns empty on success on API 29; non-empty often means error text.
+            if (!lastOut.contains("Error", ignoreCase = true) &&
+                !lastOut.contains("Exception", ignoreCase = true) &&
+                !lastOut.contains("Unknown", ignoreCase = true)
+            ) {
+                ok = true
+                break
+            }
+        }
+        if (!ok) {
+            failGate("post-install grantbind failed for $pkg: $lastOut")
+        }
+    }
+
+    private fun shell(cmd: String): String {
+        val pfd = instr.uiAutomation.executeShellCommand(cmd)
+        return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+            input.readBytes().toString(Charsets.UTF_8).trim()
+        }
     }
 
     private fun failGate(message: String): Nothing {

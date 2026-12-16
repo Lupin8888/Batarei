@@ -24,13 +24,16 @@ internal object DeviceNames {
     fun valid(name: String) =
         name.isNotBlank() && name.length <= MAX_LENGTH && name.none(Char::isISOControl)
 
-    fun supported(g: Gauge) = g.kind in listOf(Kind.PHONE, Kind.WATCH, Kind.CAR, Kind.FUEL)
+    fun supported(g: Gauge) =
+        g.kind in listOf(Kind.PHONE, Kind.WATCH, Kind.CAR, Kind.FUEL) &&
+            !FamilyShare.isForeignFamilyRow(g)
 
     fun label(kind: String, sourceName: String, names: Map<String, String>): String =
         if (names.isEmpty()) sourceName else names[key(kind, sourceName)] ?: sourceName
 
     fun apply(g: Gauge, names: Map<String, String>): Gauge {
-        if (!supported(g)) return g
+        // Чужие семейные строки: не подменять имя локальными deviceNames и не светить uid
+        if (!supported(g) || FamilyShare.isForeignFamilyRow(g)) return g
         val name = label(g.kind, g.stableName, names)
         return if (name == g.name) g else g.copy(name = name, sourceName = g.stableName)
     }

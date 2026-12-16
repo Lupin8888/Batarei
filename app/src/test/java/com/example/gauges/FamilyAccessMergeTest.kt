@@ -1,15 +1,17 @@
 package com.example.gauges
 
+import com.example.gauges.shared.CircleSlots
 import com.example.gauges.shared.Gauge
 import com.example.gauges.shared.Kind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Семейная витрина: предустановленные members, без invite/grant.
+ * Семейная витрина: members/peers/live + identity через Store/CircleSlots.
  * Синтетические uid; production rules не затрагиваются.
  */
 class FamilyAccessMergeTest {
@@ -23,6 +25,7 @@ class FamilyAccessMergeTest {
         kind: String = Kind.PHONE,
         pct: Int = 50,
         ts: Long = 1_000L,
+        owner: String = "",
     ) = FamilyShare.Snapshot(
         ownerUid = ownerUid,
         deviceKey = key,
@@ -30,7 +33,7 @@ class FamilyAccessMergeTest {
         kind = kind,
         pct = pct,
         ts = ts,
-        owner = ownerUid,
+        owner = owner,
     )
 
     @Test
@@ -51,14 +54,39 @@ class FamilyAccessMergeTest {
     fun memberSeesAllFamilyShowcaseDevices() {
         val own = listOf(Gauge("MyPhone", Kind.PHONE, 80, sourceName = "my_phone"))
         val live = listOf(
-            snap("uidB", "phone_b", "Relative phone", pct = 70),
-            snap("uidB", "watch_b", "Relative watch", Kind.WATCH, pct = 55),
+            snap("uidB", "phone_b", "Relative phone", pct = 70, owner = "katya"),
+            snap("uidB", "watch_b", "Relative watch", Kind.WATCH, pct = 55, owner = "katya"),
             snap("uidC", "bt_buds", "Buds", Kind.BT, pct = 40),
         )
         val merged = FamilyShare.mergeRows(own, "uidA", live, members)
         assertEquals(4, merged.size)
         assertTrue(merged.any { it.kind == Kind.WATCH && it.pct == 55 })
         assertTrue(merged.any { it.kind == Kind.BT && it.pct == 40 })
+    }
+
+    @Test
+    fun sameDisplayNameFromTwoAccountsDoNotShareCircleKey() {
+        val merged = FamilyShare.mergeRows(
+            own = listOf(Gauge("S23U", Kind.PHONE, 80, owner = "nick", sourceName = "S23U")),
+            ownUid = "uidA",
+            familyLive = listOf(snap("uidB", "S23U", "S23U", pct = 40, owner = "katya")),
+            members = members,
+        )
+        assertEquals(2, merged.size)
+        val keys = merged.map(CircleSlots::key).toSet()
+        assertEquals(2, keys.size)
+        val foreign = merged.first { FamilyShare.isForeignFamilyRow(it) }
+        assertEquals("S23U", foreign.name) // uid не в подписи
+        assertFalse(foreign.name.contains("uidB"))
+        assertTrue(foreign.stableName.startsWith("f/uidB/"))
+        assertNotEquals(CircleSlots.key(merged[0]), CircleSlots.key(merged[1]))
+    }
+
+    @Test
+    fun foreignRowsNotRenameSupported() {
+        val foreign = snap("uidB", "phone_b", "B").toGauge()
+        assertTrue(FamilyShare.isForeignFamilyRow(foreign))
+        assertFalse(DeviceNames.supported(foreign))
     }
 
     @Test
@@ -73,19 +101,20 @@ class FamilyAccessMergeTest {
     }
 
     @Test
-    fun dedupePrefersOwnRowSameKey() {
-        val own = listOf(Gauge("Same", Kind.PHONE, 99, owner = "uidA", sourceName = "dev1"))
-        val live = listOf(snap("uidA", "dev1", "Same", pct = 1))
+    fun dedupePrefersOwnRowSameDeviceKey() {
+        val own = listOf(Gauge("Same", Kind.PHONE, 99, owner = "nick", sourceName = "dev1"))
+        val live = listOf(snap("uidA", "dev1", "Same", pct = 1, owner = "nick"))
         val merged = FamilyShare.mergeRows(own, "uidA", live, members)
         assertEquals(1, merged.size)
         assertEquals(99, merged.single().pct)
+        assertFalse(FamilyShare.isForeignFamilyRow(merged.single()))
     }
 
     @Test
-    fun dropMemberRemovesTheirRows() {
+    fun dropMemberRemovesForeignRowsOnly() {
         val rows = listOf(
-            Gauge("Mine", Kind.PHONE, 80, owner = "uidA", sourceName = "mine"),
-            Gauge("Theirs", Kind.PHONE, 55, owner = "uidB", sourceName = "phone_b"),
+            Gauge("Mine", Kind.PHONE, 80, owner = "nick", sourceName = "mine"),
+            snap("uidB", "phone_b", "Theirs", owner = "katya").toGauge(),
         )
         val after = FamilyShare.dropMember(rows, "uidB")
         assertEquals(1, after.size)
@@ -105,14 +134,6 @@ class FamilyAccessMergeTest {
     }
 
     @Test
-    fun rowIdStableAcrossDisplayNameChange() {
-        val a = FamilyShare.rowId("u1", Kind.PHONE, "id_abc")
-        val b = FamilyShare.rowId("u1", Gauge("New Label", Kind.PHONE, 1, sourceName = "id_abc"))
-        assertEquals(a, b)
-        assertFalse(a == FamilyShare.rowId("u2", Kind.PHONE, "id_abc"))
-    }
-
-    @Test
     fun snapshotFromGaugeSkipsGeelyAllowsWatchAndBt() {
         assertNull(
             FamilyShare.snapshotFromGauge(
@@ -120,21 +141,45 @@ class FamilyAccessMergeTest {
                 Gauge("Geely · заряд", Kind.CAR, 47, sourceName = "car"),
             ),
         )
-        val watch = FamilyShare.snapshotFromGauge(
-            "uidA",
-            Gauge("Часы", Kind.WATCH, 60, sourceName = "watch"),
-        )
-        assertEquals(Kind.WATCH, watch!!.kind)
-        val bt = FamilyShare.snapshotFromGauge(
-            "uidA",
-            Gauge("Buds", Kind.BT, 30, sourceName = "aa:bb"),
-        )
-        assertEquals(Kind.BT, bt!!.kind)
+        assertEquals(Kind.WATCH, FamilyShare.snapshotFromGauge(
+            "uidA", Gauge("Часы", Kind.WATCH, 60, sourceName = "watch"),
+        )!!.kind)
+        assertEquals(Kind.BT, FamilyShare.snapshotFromGauge(
+            "uidA", Gauge("Buds", Kind.BT, 30, sourceName = "aa:bb"),
+        )!!.kind)
+        assertNull(FamilyShare.snapshotFromGauge("uidA", snap("uidB", "x", "X").toGauge()))
     }
 
     @Test
-    fun outsiderMemberListCannotReadEvenWithLiveData() {
-        assertFalse(FamilyShare.canReadFamilyLive("uidX", members))
-        assertTrue(FamilyShare.canReadFamilyLive("uidA", members))
+    fun membersFromMapIgnoresFalseEntries() {
+        val raw = mapOf("uidA" to true, "uidB" to false, "uidC" to "true", "uidD" to 0)
+        assertEquals(setOf("uidA", "uidC"), FamilyShare.membersFromMap(raw))
+    }
+
+    @Test
+    fun parseLiveTreeReadsNestedShowcaseSkipsCar() {
+        val tree = mapOf(
+            "uidB" to mapOf(
+                "phone_b" to mapOf(
+                    "name" to "B", "kind" to Kind.PHONE, "pct" to 77, "ts" to 5L,
+                    "ownerUid" to "uidB", "deviceKey" to "phone_b", "charging" to false,
+                    "owner" to "katya",
+                ),
+                "car" to mapOf(
+                    "name" to "Geely", "kind" to Kind.CAR, "pct" to 40, "ts" to 5L,
+                    "ownerUid" to "uidB", "deviceKey" to "car",
+                ),
+            ),
+        )
+        val parsed = FamilyShare.parseLiveTree(tree)
+        assertEquals(1, parsed.size)
+        assertEquals(77, parsed.single().pct)
+        val g = parsed.single().toGauge()
+        assertEquals("B", g.name)
+        assertEquals("katya", g.owner)
+        val payload = FamilyShare.toFirebaseMap(parsed.single())
+        assertTrue(payload.keys.containsAll(listOf("name", "kind", "pct", "ts", "ownerUid", "deviceKey")))
+        assertFalse(payload.containsKey("history"))
+        assertTrue(FamilyShare.TELEMETRY_FIELDS.containsAll(payload.keys))
     }
 }

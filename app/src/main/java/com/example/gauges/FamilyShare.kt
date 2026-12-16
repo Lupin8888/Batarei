@@ -4,27 +4,29 @@ import com.example.gauges.shared.Gauge
 import com.example.gauges.shared.Kind
 
 /**
- * Семейная витрина текущих показаний (продуктовое решение 16.12.2026).
+ * Семейная витрина текущих показаний (продуктовое решение 16.12.2026 + ревью PR #18).
  *
- * Предустановленная семья: членство проверяется **на сервере**
- * (`/family/config/members/{uid}`, пишет только Admin; в APK/Git uid/email не хардкодим).
- * После обычного входа клиент читает `/family/live/…` и сливает в Store.
- * Нет приглашений, QR, экранов выдачи/отзыва grant.
- *
- * Личные `/s/{uid}` (аналитика, история, настройки) и Geely **не** открываются семье.
- * LiveService пока не подключён — только модель + merge для тестов / будущего эмулятора.
+ * Членство: `/family/config/members/{uid}` (Admin; клиент читает **только свой** узел).
+ * Список peers для подписок: `/family/config/peers` (Admin mirror, один узел).
+ * Live: `/family/live/{ownerUid}/…` читается только пока owner ещё в members (нет parent `.read`).
+ * Удаление участника (Admin multi-path): members + peers + live/{uid}.
  */
 object FamilyShare {
     const val CONFIG_MEMBERS = "family/config/members"
+    const val CONFIG_PEERS = "family/config/peers"
     const val LIVE_PATH = "family/live"
+    private const val FOREIGN_PREFIX = "f/"
 
-    /** Whitelist полей текущей телеметрии в family live. */
     val TELEMETRY_FIELDS = setOf(
         "name", "kind", "pct", "temp", "charging", "ts", "form", "owner", "deviceKey", "ownerUid",
     )
 
-    /** Что допускается в семейную витрину, если устройство реально публикует данные. */
     fun isShowcaseKind(kind: String) = kind == Kind.PHONE || kind == Kind.WATCH || kind == Kind.BT
+
+    /** Стабильный sourceName для чужой строки: не сливается с одноимённым своим устройством. */
+    fun foreignSourceName(ownerUid: String, deviceKey: String) = "$FOREIGN_PREFIX$ownerUid/$deviceKey"
+
+    fun isForeignFamilyRow(g: Gauge) = g.stableName.startsWith(FOREIGN_PREFIX)
 
     data class Snapshot(
         val ownerUid: String,
@@ -38,6 +40,7 @@ object FamilyShare {
         val form: String = "",
         val owner: String = "",
     ) {
+        /** name — человекочитаемое; sourceName уникален; owner — ключ бейджа (не Firebase uid). */
         fun toGauge() = Gauge(
             name = name,
             kind = kind,
@@ -46,28 +49,27 @@ object FamilyShare {
             charging = charging,
             ts = ts,
             form = form,
-            owner = owner.ifEmpty { ownerUid },
-            sourceName = deviceKey,
+            owner = owner,
+            sourceName = foreignSourceName(ownerUid, deviceKey),
         )
     }
 
-    /** Стабильный ключ дедупа: владелец-аккаунт + тип + deviceKey. */
     fun rowId(ownerUid: String, kind: String, deviceKey: String) =
         listOf(ownerUid, kind, deviceKey).joinToString("|")
 
-    fun rowId(ownerUid: String, g: Gauge) =
-        rowId(ownerUid, g.kind, g.stableName)
+    fun rowId(ownerUid: String, g: Gauge): String {
+        val key = if (isForeignFamilyRow(g)) {
+            g.stableName.removePrefix(FOREIGN_PREFIX).substringAfter('/', g.stableName)
+        } else g.stableName
+        val account = if (isForeignFamilyRow(g)) {
+            g.stableName.removePrefix(FOREIGN_PREFIX).substringBefore('/', "")
+        } else ownerUid
+        return rowId(account.ifBlank { ownerUid }, g.kind, key)
+    }
 
-    /**
-     * Серверная проверка членства (зеркало rules): не член семьи → пустая витрина.
-     * Список members приходит с сервера / из эмулятора, не из APK.
-     */
     fun canReadFamilyLive(viewerUid: String, members: Set<String>): Boolean =
         viewerUid.isNotBlank() && viewerUid in members
 
-    /**
-     * Снимки, видимые зрителю: только члены семьи, только showcase-kinds (не Geely).
-     */
     fun visibleSnapshots(
         viewerUid: String,
         members: Set<String>,
@@ -77,10 +79,6 @@ object FamilyShare {
         return live.filter { it.ownerUid in members && isShowcaseKind(it.kind) }
     }
 
-    /**
-     * Свои строки + семейная витрина. Свой ряд побеждает при том же rowId.
-     * Geely (CAR/FUEL) из live отбрасывается всегда.
-     */
     fun mergeRows(
         own: List<Gauge>,
         ownUid: String,
@@ -97,11 +95,9 @@ object FamilyShare {
         return out.values.toList()
     }
 
-    /** Участника убрали из members (Admin) — его строки исчезают из кэша витрины. */
     fun dropMember(rows: List<Gauge>, removedUid: String): List<Gauge> =
-        rows.filterNot { it.owner == removedUid }
+        rows.filterNot { isForeignFamilyRow(it) && it.stableName.startsWith("$FOREIGN_PREFIX$removedUid/") }
 
-    /** Потеря сети: ts старше maxAgeMs → note "stale". */
     fun markStale(rows: List<Gauge>, nowMs: Long, maxAgeMs: Long): List<Gauge> =
         rows.map { g ->
             if (g.ts > 0L && nowMs - g.ts > maxAgeMs) {
@@ -111,10 +107,14 @@ object FamilyShare {
 
     fun isStale(g: Gauge) = g.note.contains("stale")
 
-    /** Что телефон может публиковать в /family/live (если есть реальные данные). */
     fun snapshotFromGauge(ownerUid: String, g: Gauge): Snapshot? {
         if (!isShowcaseKind(g.kind)) return null
-        val key = g.stableName.ifBlank { return null }
+        // В live пишем реальный deviceKey, не foreign prefix
+        val key = when {
+            isForeignFamilyRow(g) -> return null
+            g.stableName.isNotBlank() -> g.stableName
+            else -> return null
+        }
         return Snapshot(
             ownerUid = ownerUid,
             deviceKey = key,
@@ -125,7 +125,71 @@ object FamilyShare {
             charging = g.charging,
             ts = g.ts,
             form = g.form,
-            owner = g.owner.ifEmpty { ownerUid },
+            owner = g.owner,
         )
     }
+
+    fun toFirebaseMap(snap: Snapshot): Map<String, Any?> = buildMap {
+        put("name", snap.name)
+        put("kind", snap.kind)
+        put("pct", snap.pct)
+        snap.temp?.let { put("temp", it) }
+        put("charging", snap.charging)
+        put("ts", snap.ts)
+        if (snap.form.isNotEmpty()) put("form", snap.form)
+        if (snap.owner.isNotEmpty()) put("owner", snap.owner)
+        put("deviceKey", snap.deviceKey)
+        put("ownerUid", snap.ownerUid)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun membersFromMap(raw: Map<String, *>?): Set<String> {
+        if (raw.isNullOrEmpty()) return emptySet()
+        return raw.mapNotNull { (k, v) ->
+            when (v) {
+                true, "true", 1, 1L -> k
+                is Boolean -> if (v) k else null
+                else -> null
+            }
+        }.toSet()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun parseLiveTree(raw: Map<String, *>?): List<Snapshot> {
+        if (raw.isNullOrEmpty()) return emptyList()
+        val out = mutableListOf<Snapshot>()
+        for ((ownerUid, devicesAny) in raw) {
+            val devices = devicesAny as? Map<String, *> ?: continue
+            for ((deviceKey, nodeAny) in devices) {
+                val node = nodeAny as? Map<String, *> ?: continue
+                val kind = (node["kind"] as? String) ?: continue
+                if (!isShowcaseKind(kind)) continue
+                val name = (node["name"] as? String) ?: deviceKey
+                val pct = when (val p = node["pct"]) {
+                    is Number -> p.toInt()
+                    else -> continue
+                }
+                val ts = when (val t = node["ts"]) {
+                    is Number -> t.toLong()
+                    else -> 0L
+                }
+                out += Snapshot(
+                    ownerUid = (node["ownerUid"] as? String) ?: ownerUid,
+                    deviceKey = (node["deviceKey"] as? String) ?: deviceKey,
+                    name = name,
+                    kind = kind,
+                    pct = pct,
+                    temp = (node["temp"] as? Number)?.toDouble(),
+                    charging = node["charging"] as? Boolean ?: false,
+                    ts = ts,
+                    form = node["form"] as? String ?: "",
+                    owner = node["owner"] as? String ?: "",
+                )
+            }
+        }
+        return out
+    }
+
+    fun parseLiveOwner(ownerUid: String, devices: Map<String, *>?): List<Snapshot> =
+        parseLiveTree(mapOf(ownerUid to (devices ?: emptyMap<String, Any>())))
 }

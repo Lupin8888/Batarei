@@ -38,6 +38,10 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Build phone and Wear APKs and run unit tests
         run: ./gradlew --no-daemon :app:assembleRelease :app:testReleaseUnitTest :wear:testReleaseUnitTest :shared:testReleaseUnitTest
+      - name: Family RTDB rules (Database emulator, draft only)
+        run: |
+          npm --prefix tools/family-rules install
+          npx --yes firebase-tools@13 emulators:exec --only database "npm --prefix tools/family-rules test"
       - name: Test publishing with stubbed services
         run: |
           node tools/test_apps_scripts.mjs

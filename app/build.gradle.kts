@@ -35,6 +35,7 @@ android {
         buildConfigField("String", "WEB_CLIENT_ID", fbq("webClientId"))   // вход через Google (веб-клиент OAuth проекта)
         buildConfigField("String", "SHEET_ID", fbq("sheetId"))   // Google Таблица Ника «Батареи · аналитика» (0.41)
         buildConfigField("int", "WEAR_CODE", project.property("wearVersionCode") as String)   // версия часов внутри телефона
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
         getByName("debug") {
@@ -60,6 +61,11 @@ android {
 }
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.13")
+    testImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:rules:1.6.1")
     implementation(project(":shared"))
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-database")

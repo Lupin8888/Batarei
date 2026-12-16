@@ -34,7 +34,40 @@
           ".read": "auth != null && root.child('family').child('config').child('members').child(auth.uid).val() === true && root.child('family').child('config').child('members').child($ownerUid).val() === true",
           "$deviceKey": {
             ".write": "auth != null && auth.uid === $ownerUid && root.child('family').child('config').child('members').child(auth.uid).val() === true",
-            ".validate": "newData.hasChildren(['name', 'kind', 'pct', 'ts', 'ownerUid', 'deviceKey']) && newData.child('ownerUid').val() === auth.uid && newData.child('ownerUid').val() === $ownerUid && newData.child('deviceKey').val() === $deviceKey && newData.child('name').isString() && newData.child('name').val().length > 0 && newData.child('name').val().length <= 64 && (newData.child('kind').val() === 'phone' || newData.child('kind').val() === 'watch' || newData.child('kind').val() === 'bt') && newData.child('pct').isNumber() && newData.child('pct').val() >= 0 && newData.child('pct').val() <= 100 && newData.child('ts').isNumber() && (!newData.hasChild('temp') || newData.child('temp').isNumber()) && (!newData.hasChild('charging') || newData.child('charging').isBoolean()) && (!newData.hasChild('form') || newData.child('form').isString()) && (!newData.hasChild('owner') || newData.child('owner').isString()) && !newData.hasChild('history') && !newData.hasChild('analytics') && !newData.hasChild('charges') && !newData.hasChild('nights') && !newData.hasChild('samples') && !newData.hasChild('alerts') && !newData.hasChild('meta') && !newData.hasChild('write')"
+            ".validate": "newData.hasChildren(['name', 'kind', 'pct', 'ts', 'ownerUid', 'deviceKey'])",
+            "name": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 64"
+            },
+            "kind": {
+              ".validate": "newData.val() === 'phone' || newData.val() === 'watch' || newData.val() === 'bt'"
+            },
+            "pct": {
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100"
+            },
+            "ts": {
+              ".validate": "newData.isNumber()"
+            },
+            "ownerUid": {
+              ".validate": "newData.val() === auth.uid && newData.val() === $ownerUid"
+            },
+            "deviceKey": {
+              ".validate": "newData.val() === $deviceKey"
+            },
+            "temp": {
+              ".validate": "newData.isNumber()"
+            },
+            "charging": {
+              ".validate": "newData.isBoolean()"
+            },
+            "form": {
+              ".validate": "newData.isString()"
+            },
+            "owner": {
+              ".validate": "newData.isString()"
+            },
+            "$other": {
+              ".validate": false
+            }
           }
         }
       }

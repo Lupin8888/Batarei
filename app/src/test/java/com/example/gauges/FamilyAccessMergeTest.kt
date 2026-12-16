@@ -157,6 +157,86 @@ class FamilyAccessMergeTest {
     }
 
     @Test
+    fun seedOwnRemoteDropsForeignAndBt() {
+        val stored = listOf(
+            Gauge("Mine", Kind.PHONE, 1, sourceName = "mine"),
+            snap("uidB", "phone_b", "B").toGauge(),
+            Gauge("Buds", Kind.BT, 3, sourceName = "aa"),
+        )
+        val seed = FamilyShare.seedOwnRemote(stored)
+        assertEquals(1, seed.size)
+        assertEquals("mine", seed.single().stableName)
+    }
+
+    @Test
+    fun composeMembershipNoDropsForeignEvenIfInOwnRowsBug() {
+        val ownBug = listOf(
+            Gauge("Mine", Kind.PHONE, 1, sourceName = "mine"),
+            snap("uidB", "x", "X").toGauge(),
+        )
+        val pack = FamilyShare.composeDisplay(
+            ownRows = ownBug,
+            live = emptyList(),
+            offlineForeign = listOf(snap("uidB", "y", "Y").toGauge()),
+            offlineUid = "uidA",
+            currentUid = "uidA",
+            membership = FamilyShare.Membership.No,
+            peers = members,
+            nowMs = 10_000L,
+        )
+        assertTrue(pack.rows.none { FamilyShare.isForeignFamilyRow(it) })
+        assertTrue(pack.foreignCache.isEmpty())
+        assertNull(pack.cacheUid)
+    }
+
+    @Test
+    fun composeOfflineKeepsStaleForeignOnlyWhenMemberAndBoundUid() {
+        val offline = listOf(snap("uidB", "phone_b", "B", ts = 1_000L).toGauge())
+        val pack = FamilyShare.composeDisplay(
+            ownRows = listOf(Gauge("Mine", Kind.PHONE, 1, sourceName = "mine")),
+            live = emptyList(),
+            offlineForeign = offline,
+            offlineUid = "uidA",
+            currentUid = "uidA",
+            membership = FamilyShare.Membership.Yes,
+            peers = members,
+            nowMs = 10_000L,
+            offlineStaleMs = 0L,
+        )
+        assertEquals(2, pack.rows.size)
+        assertTrue(FamilyShare.isStale(pack.rows.first { FamilyShare.isForeignFamilyRow(it) }))
+        // wrong uid binding
+        val wrong = FamilyShare.composeDisplay(
+            ownRows = listOf(Gauge("Mine", Kind.PHONE, 1, sourceName = "mine")),
+            live = emptyList(),
+            offlineForeign = offline,
+            offlineUid = "other",
+            currentUid = "uidA",
+            membership = FamilyShare.Membership.Yes,
+            peers = members,
+            nowMs = 10_000L,
+        )
+        assertEquals(1, wrong.rows.size)
+    }
+
+    @Test
+    fun composeAccountSwitchClearsForeignCache() {
+        val pack = FamilyShare.composeDisplay(
+            ownRows = listOf(Gauge("Mine", Kind.PHONE, 1, sourceName = "mine")),
+            live = listOf(snap("uidB", "b", "B")),
+            offlineForeign = listOf(snap("uidB", "old", "Old").toGauge()),
+            offlineUid = "uidOld",
+            currentUid = "uidA",
+            membership = FamilyShare.Membership.Yes,
+            peers = members,
+            nowMs = 1L,
+        )
+        assertEquals("uidA", pack.cacheUid)
+        assertTrue(pack.foreignCache.any { it.stableName.contains("uidB/b") })
+        assertFalse(pack.foreignCache.any { it.stableName.contains("/old") })
+    }
+
+    @Test
     fun parseLiveTreeReadsNestedShowcaseSkipsCar() {
         val tree = mapOf(
             "uidB" to mapOf(

@@ -46,10 +46,33 @@ object Cfg {
 }
 
 object Store {
+    private const val FAMILY_ROWS = "familyRows"
+    private const val FAMILY_UID = "familyRowsUid"
+
     fun save(c: Context, rows: List<Gauge>) =
         Cfg.p(c).edit().putString("rows", rows.toJsonString()).putLong("updated", System.currentTimeMillis()).apply()
     fun load(c: Context): List<Gauge> = gaugesFromJson(Cfg.p(c).getString("rows", "[]"))
     fun updated(c: Context) = Cfg.p(c).getLong("updated", 0L)
+
+    /** Offline cache чужих семейных строк, привязанный к Firebase uid. */
+    fun loadFamilyCache(c: Context): Pair<String?, List<Gauge>> {
+        val uid = Cfg.p(c).getString(FAMILY_UID, null)
+        val rows = gaugesFromJson(Cfg.p(c).getString(FAMILY_ROWS, "[]"))
+        return uid to FamilyShare.foreignOnly(rows)
+    }
+
+    fun saveFamilyCache(c: Context, uid: String?, rows: List<Gauge>) {
+        val foreign = FamilyShare.foreignOnly(rows)
+        val ed = Cfg.p(c).edit()
+        if (uid.isNullOrBlank() || foreign.isEmpty()) {
+            ed.remove(FAMILY_UID).remove(FAMILY_ROWS)
+        } else {
+            ed.putString(FAMILY_UID, uid).putString(FAMILY_ROWS, foreign.toJsonString())
+        }
+        ed.apply()
+    }
+
+    fun clearFamilyCache(c: Context) = saveFamilyCache(c, null, emptyList())
 }
 
 // ───────── Firebase Realtime Database ─────────
@@ -252,7 +275,7 @@ class LiveService : Service() {
     private var names: Map<String, String> = emptyMap()
     private var legacyNames: Map<String, String> = emptyMap()
     private val bt = linkedMapOf<String, Gauge>()
-    private var familyMember: Boolean = false
+    private var familyMembership: FamilyShare.Membership = FamilyShare.Membership.Unknown
     private var familyPeers: Set<String> = emptySet()
     private val familyLiveByOwner = linkedMapOf<String, List<FamilyShare.Snapshot>>()
     private val familyPeerListeners = linkedMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
@@ -262,6 +285,7 @@ class LiveService : Service() {
     private val extra = mutableListOf<Pair<DatabaseReference, ValueEventListener>>()
     private var rebuildJob: Job? = null
     private var outputJob: Job? = null
+    private var familyRepublished = false
     private val displayPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == PhoneCirclePrefs.KEY || key == StatusIcon.KEY) refreshNotification(Store.load(this))
     }
@@ -389,7 +413,8 @@ class LiveService : Service() {
         Cfg.p(this).registerOnSharedPreferenceChangeListener(displayPrefsListener)
         names = Cloud.deviceNamesLocal(this)
         legacyNames = Cloud.renamedLocal(this)
-        remote = Store.load(this).filter { it.kind != Kind.BT }
+        // Свои устройства отдельно: чужой family cache не попадает в remote (регрессия 7ee6411)
+        remote = FamilyShare.seedOwnRemote(Store.load(this))
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         registerReceiver(journalEvents, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SHUTDOWN)
@@ -426,15 +451,24 @@ class LiveService : Service() {
             val myUid = Cloud.uid() ?: return@launch
             Cloud.familyMembership(myUid)?.let { memRef ->
                 watch(memRef, onCancel = {
-                    familyMember = false
+                    familyMembership = FamilyShare.Membership.No
+                    familyRepublished = false
                     clearFamilyPeerWatchers()
-                    rebuild()
+                    Store.clearFamilyCache(c)
+                    rebuild(immediate = true)
                 }) { s ->
                     val joined = Cloud.parseMembershipFlag(s)
-                    familyMember = joined
-                    if (!joined) clearFamilyPeerWatchers()
-                    else syncFamilyPeerWatchers()
-                    rebuild()
+                    val prev = familyMembership
+                    familyMembership = if (joined) FamilyShare.Membership.Yes else FamilyShare.Membership.No
+                    if (!joined) {
+                        familyRepublished = false
+                        clearFamilyPeerWatchers()
+                        Store.clearFamilyCache(c)
+                    } else {
+                        syncFamilyPeerWatchers()
+                        if (prev != FamilyShare.Membership.Yes) republishOwnFamilyShowcase(c)
+                    }
+                    rebuild(immediate = true)
                 }
             }
             Cloud.familyPeers()?.let { peersRef ->
@@ -445,10 +479,28 @@ class LiveService : Service() {
                 }) { s ->
                     familyPeers = Cloud.parseFamilyPeers(s)
                     syncFamilyPeerWatchers()
+                    if (familyMembership == FamilyShare.Membership.Yes) republishOwnFamilyShowcase(c)
                     rebuild()
                 }
             }
         }
+    }
+
+    /** При входе в семью / старте — сразу CURRENT snapshot, не ждать смены pct/temp. */
+    private fun republishOwnFamilyShowcase(c: Context) {
+        if (familyMembership != FamilyShare.Membership.Yes) return
+        familyRepublished = true
+        me?.let {
+            Cloud.putFamilyLive(
+                Gauge(
+                    Cfg.sourceName(c), Kind.PHONE, it.pct, it.temp, it.charging, System.currentTimeMillis(),
+                    form = Cfg.form(c), owner = Cfg.ownerKey(c),
+                ),
+            )
+        }
+        remote.filter { FamilyShare.isShowcaseKind(it.kind) && !FamilyShare.isForeignFamilyRow(it) }
+            .forEach { Cloud.putFamilyLive(it) }
+        bt.values.forEach { Cloud.putFamilyLive(it) }
     }
 
     private var root: DatabaseReference? = null
@@ -469,7 +521,7 @@ class LiveService : Service() {
 
     /** Подписка на live/{peerUid} — parent /family/live не читаем (restricted read path). */
     private fun syncFamilyPeerWatchers() {
-        if (!familyMember) {
+        if (familyMembership != FamilyShare.Membership.Yes) {
             clearFamilyPeerWatchers()
             return
         }
@@ -542,18 +594,31 @@ class LiveService : Service() {
             rows += remote.filterNot { it.kind == Kind.PHONE && it.stableName == myName && me != null }
             rows += bt.values
             val uid = Cloud.uid().orEmpty()
-            val members = if (familyMember) familyPeers + uid else emptySet()
-            val familyLive = familyLiveByOwner.values.flatten()
-            val withFamily = if (uid.isNotEmpty() && familyMember && members.isNotEmpty()) {
-                FamilyShare.mergeRows(rows, uid, familyLive, members)
-            } else rows
+            val (offlineUid, offlineForeign) = Store.loadFamilyCache(c)
+            // remote уже только own; на всякий случай не пропускаем foreign в own-базу
+            val ownRows = FamilyShare.ownOnly(rows)
+            val pack = FamilyShare.composeDisplay(
+                ownRows = ownRows,
+                live = familyLiveByOwner.values.flatten(),
+                offlineForeign = offlineForeign,
+                offlineUid = offlineUid,
+                currentUid = uid,
+                membership = familyMembership,
+                peers = familyPeers,
+                nowMs = System.currentTimeMillis(),
+                offlineStaleMs = 0L,
+            )
+            Store.saveFamilyCache(c, pack.cacheUid, pack.foreignCache)
             // свой владелец известен сразу, даже до ответа Firebase
             val own = Cfg.ownerKey(c).takeIf { it.isNotEmpty() }?.let { k ->
                 mapOf(k to Owner(k, Cfg.ownerName(c), Owners.letter(Cfg.ownerName(c)), Cfg.ownerColor(c))) } ?: emptyMap()
-            val badged = Owners.applyBadges(withFamily.map { DeviceNames.apply(it, names) }, own + owners)
+            val badged = Owners.applyBadges(pack.rows.map { DeviceNames.apply(it, names) }, own + owners)
             val sorted = badged.sortedWith(compareBy({ Kind.order.indexOf(it.kind) },
                 { if (it.kind == Kind.PHONE && it.stableName == myName) 0 else 1 }))
             Store.save(c, sorted)
+            if (familyMembership == FamilyShare.Membership.Yes && !familyRepublished) {
+                republishOwnFamilyShowcase(c)
+            }
             refreshNotification(sorted)
             scope.launch { sendToWatch(c, sorted) }
             outputJob?.cancel()

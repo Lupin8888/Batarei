@@ -116,6 +116,13 @@ async function main() {
         livePayload("uidB", "extra", "phone", 10, { history: [1, 2] }),
       ),
     );
+    // Allowlist ($other.validate=false): arbitrary field must fail
+    await assertFails(
+      set(
+        ref(b.database(), "family/live/uidB/arb"),
+        livePayload("uidB", "arb", "phone", 10, { foo: "bar" }),
+      ),
+    );
     await assertFails(set(ref(a.database(), "family/config/members/uidX"), true));
     await assertFails(set(ref(a.database(), "family/config/peers/uidX"), true));
 

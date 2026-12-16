@@ -192,4 +192,65 @@ object FamilyShare {
 
     fun parseLiveOwner(ownerUid: String, devices: Map<String, *>?): List<Snapshot> =
         parseLiveTree(mapOf(ownerUid to (devices ?: emptyMap<String, Any>())))
+
+    /** Membership for display/cache binding (Firebase answer or cold start). */
+    enum class Membership { Unknown, Yes, No }
+
+    /** Seed for LiveService.remote: never foreign family, never BT (BT is live-local). */
+    fun seedOwnRemote(stored: List<Gauge>): List<Gauge> =
+        stored.filter { it.kind != Kind.BT && !isForeignFamilyRow(it) }
+
+    fun foreignOnly(rows: List<Gauge>): List<Gauge> = rows.filter(::isForeignFamilyRow)
+
+    fun ownOnly(rows: List<Gauge>): List<Gauge> = rows.filterNot(::isForeignFamilyRow)
+
+    /**
+     * Сборка строк для Store/виджетов с привязкой семейного кэша к uid + membership.
+     * - No / uid mismatch → только свои; foreign не возвращаем в кэш.
+     * - Yes + live → merge live; foreign кэш обновляется.
+     * - Yes + пустой live + offline foreign → stale offline (контролируемый offline).
+     * - Unknown + offline foreign для того же uid → stale until membership подтверждён.
+     */
+    data class DisplayPack(
+        val rows: List<Gauge>,
+        val foreignCache: List<Gauge>,
+        val cacheUid: String?,
+    )
+
+    fun composeDisplay(
+        ownRows: List<Gauge>,
+        live: List<Snapshot>,
+        offlineForeign: List<Gauge>,
+        offlineUid: String?,
+        currentUid: String,
+        membership: Membership,
+        peers: Set<String>,
+        nowMs: Long,
+        offlineStaleMs: Long = 0L,
+    ): DisplayPack {
+        if (currentUid.isBlank()) {
+            return DisplayPack(ownOnly(ownRows), emptyList(), null)
+        }
+        val boundOffline = if (offlineUid == currentUid) foreignOnly(offlineForeign) else emptyList()
+        return when (membership) {
+            Membership.No -> DisplayPack(ownOnly(ownRows), emptyList(), null)
+            Membership.Unknown -> {
+                val stale = markStale(boundOffline, nowMs, offlineStaleMs)
+                DisplayPack(ownOnly(ownRows) + stale, stale, currentUid.takeIf { stale.isNotEmpty() })
+            }
+            Membership.Yes -> {
+                val members = peers + currentUid
+                if (live.isNotEmpty()) {
+                    val merged = mergeRows(ownOnly(ownRows), currentUid, live, members)
+                    val foreign = foreignOnly(merged)
+                    DisplayPack(merged, foreign, currentUid)
+                } else if (boundOffline.isNotEmpty()) {
+                    val stale = markStale(boundOffline, nowMs, offlineStaleMs)
+                    DisplayPack(ownOnly(ownRows) + stale, stale, currentUid)
+                } else {
+                    DisplayPack(ownOnly(ownRows), emptyList(), currentUid)
+                }
+            }
+        }
+    }
 }

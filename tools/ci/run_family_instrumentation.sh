@@ -11,7 +11,21 @@ PKG=com.example.gauges
 DURABLE=/data/local/tmp/batarei-widget-host
 
 echo "== assemble + install debug APKs =="
-./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+gradle_retry() {
+  local attempt=1
+  local max=4
+  local delay=8
+  while true; do
+    if "$@"; then return 0; fi
+    local ec=$?
+    if [ "$attempt" -ge "$max" ]; then return "$ec"; fi
+    echo "gradle failed (exit=$ec); retry $attempt/$max after ${delay}s (Maven 429 soft)"
+    sleep "$delay"
+    attempt=$((attempt + 1))
+    delay=$((delay * 2))
+  done
+}
+gradle_retry ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
 adb install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
@@ -28,7 +42,7 @@ fi
 adb shell rm -rf "$DURABLE"
 
 set +e
-./gradlew --no-daemon :app:connectedDebugAndroidTest \
+gradle_retry ./gradlew --no-daemon :app:connectedDebugAndroidTest \
   -Pandroid.testInstrumentationRunnerArguments.package=com.example.gauges \
   -Pandroid.experimental.testOptions.uninstallAfterRun=false
 TEST_STATUS=$?

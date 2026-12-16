@@ -86,7 +86,7 @@ async function main() {
     host: "10.0.2.2",
     authPort: 9099,
     dbPort: 9000,
-    dbUrl: "https://batarei-family-test-default-rtdb.firebaseio.com",
+    dbUrl: "https://batarei-family-test.firebaseio.com",
     A: users.A,
     B: users.B,
   };

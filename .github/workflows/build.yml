@@ -113,6 +113,7 @@ jobs:
             exit 1
           fi
           node tools/family-rules/seed_auth_rtdb_emulator.mjs
+          node tools/family-rules/verify_auth_rtdb_seed.mjs
           # Expose seeded Auth users to the instrumented test (AVD cannot read host JSON).
           node -e '
             const u = require("./tools/family-rules/emulator-users.json");

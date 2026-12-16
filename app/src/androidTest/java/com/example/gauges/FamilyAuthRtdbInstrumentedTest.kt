@@ -26,9 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Live Auth + RTDB A→B on Firebase **emulators** (not production).
  *
- * CI: host Auth (:9099) + Database (:9000), seed_auth_rtdb_emulator.mjs, then
- * pass uid/email/password via instrumentation arguments (see build.yml).
- *
+ * CI: host Auth (:9099) + Database (:9000), seed_auth_rtdb_emulator.mjs → EMU_* env.
  * Glance homescreen pixels are **not** asserted (documented HARD FAIL).
  */
 @RunWith(AndroidJUnit4::class)
@@ -52,94 +50,119 @@ class FamilyAuthRtdbInstrumentedTest {
         val passB = arg("passB")
 
         assumeEmulatorsReachable()
-        connectEmulators()
-
+        val db = connectEmulators()
         val auth = FirebaseAuth.getInstance()
-        val db = FirebaseDatabase.getInstance(DB_URL)
 
-        // A publishes CURRENT showcase
-        Tasks.await(auth.signInWithEmailAndPassword(emailA, passA), TIMEOUT_SEC, TimeUnit.SECONDS)
-        assertEquals(uidA, auth.currentUser!!.uid)
-        val payload = mapOf(
-            "name" to "phone_a",
-            "kind" to Kind.PHONE,
-            "pct" to 81,
-            "ts" to 1_700_000_000_000L,
-            "charging" to false,
-            "form" to "",
-            "owner" to "nick",
-            "ownerUid" to uidA,
-            "deviceKey" to "phone_a",
-        )
-        Tasks.await(
-            db.getReference(FamilyShare.LIVE_PATH).child(uidA).child("phone_a").setValue(payload),
-            TIMEOUT_SEC,
-            TimeUnit.SECONDS,
-        )
-        auth.signOut()
+        step("signIn A") {
+            Tasks.await(auth.signInWithEmailAndPassword(emailA, passA), TIMEOUT_SEC, TimeUnit.SECONDS)
+            assertEquals(uidA, auth.currentUser!!.uid)
+            // Force ID token so RTDB emulator sees auth on the next write.
+            Tasks.await(auth.currentUser!!.getIdToken(true), TIMEOUT_SEC, TimeUnit.SECONDS)
+        }
 
-        // B reads A's live under Auth+rules
-        Tasks.await(auth.signInWithEmailAndPassword(emailB, passB), TIMEOUT_SEC, TimeUnit.SECONDS)
-        assertEquals(uidB, auth.currentUser!!.uid)
-
-        val member = Tasks.await(
-            db.getReference(FamilyShare.CONFIG_MEMBERS).child(uidB).get(),
-            TIMEOUT_SEC,
-            TimeUnit.SECONDS,
-        )
-        assertTrue(member.getValue(Boolean::class.java) == true)
-
-        val peersSnap = Tasks.await(
-            db.getReference(FamilyShare.CONFIG_PEERS).get(),
-            TIMEOUT_SEC,
-            TimeUnit.SECONDS,
-        )
-        val peers = peersSnap.children.mapNotNull { child ->
-            child.key?.takeIf { child.getValue(Boolean::class.java) == true }
-        }.toSet()
-        assertTrue(peers.contains(uidA) && peers.contains(uidB))
-
-        val liveSnap = Tasks.await(
-            db.getReference(FamilyShare.LIVE_PATH).child(uidA).get(),
-            TIMEOUT_SEC,
-            TimeUnit.SECONDS,
-        )
-        assertNotNull(liveSnap.child("phone_a").child("pct").value)
-        assertEquals(81L, (liveSnap.child("phone_a").child("pct").value as Number).toLong())
-
-        try {
-            Tasks.await(db.getReference("s").child(uidA).get(), TIMEOUT_SEC, TimeUnit.SECONDS)
-            fail("B must not read A's /s")
-        } catch (e: Exception) {
+        step("A reads own membership") {
+            val mine = Tasks.await(
+                db.getReference(FamilyShare.CONFIG_MEMBERS).child(uidA).get(),
+                TIMEOUT_SEC,
+                TimeUnit.SECONDS,
+            )
             assertTrue(
-                "expected permission denied, got $e",
-                e.message?.contains("Permission", ignoreCase = true) == true ||
-                    e.cause?.message?.contains("Permission", ignoreCase = true) == true ||
-                    e.toString().contains("Permission", ignoreCase = true),
+                "members/$uidA must be true after seed; got ${mine.value}",
+                mine.getValue(Boolean::class.java) == true,
             )
         }
 
-        val snapshots = Cloud.parseFamilyLiveOwner(uidA, liveSnap)
-        assertEquals(1, snapshots.size)
-        val pack = FamilyShare.composeDisplay(
-            ownRows = listOf(Gauge("Phone B", Kind.PHONE, 60, owner = "katya", sourceName = "phone_b")),
-            live = snapshots,
-            offlineForeign = emptyList(),
-            offlineUid = null,
-            currentUid = uidB,
-            membership = FamilyShare.Membership.Yes,
-            peers = peers,
-            nowMs = System.currentTimeMillis(),
-        )
-        Store.save(c, pack.rows)
-        Store.saveFamilyCache(c, pack.cacheUid, pack.foreignCache)
-        val keys = PhoneCirclePrefs.visible(c, Store.load(c)).map(CircleSlots::key).toSet()
-        assertEquals(
-            setOf("phone|phone_b", "phone|f/$uidA/phone_a"),
-            keys,
-        )
-        assertFalse(FamilyShare.seedOwnRemote(Store.load(c)).any { FamilyShare.isForeignFamilyRow(it) })
+        step("A publishes live") {
+            val payload = mapOf(
+                "name" to "phone_a",
+                "kind" to Kind.PHONE,
+                "pct" to 81,
+                "ts" to 1_700_000_000_000L,
+                "charging" to false,
+                "form" to "",
+                "owner" to "nick",
+                "ownerUid" to uidA,
+                "deviceKey" to "phone_a",
+            )
+            Tasks.await(
+                db.getReference(FamilyShare.LIVE_PATH).child(uidA).child("phone_a").setValue(payload),
+                TIMEOUT_SEC,
+                TimeUnit.SECONDS,
+            )
+        }
         auth.signOut()
+
+        step("signIn B") {
+            Tasks.await(auth.signInWithEmailAndPassword(emailB, passB), TIMEOUT_SEC, TimeUnit.SECONDS)
+            assertEquals(uidB, auth.currentUser!!.uid)
+            Tasks.await(auth.currentUser!!.getIdToken(true), TIMEOUT_SEC, TimeUnit.SECONDS)
+        }
+
+        step("B reads membership/peers/live") {
+            val member = Tasks.await(
+                db.getReference(FamilyShare.CONFIG_MEMBERS).child(uidB).get(),
+                TIMEOUT_SEC,
+                TimeUnit.SECONDS,
+            )
+            assertTrue(member.getValue(Boolean::class.java) == true)
+
+            val peersSnap = Tasks.await(
+                db.getReference(FamilyShare.CONFIG_PEERS).get(),
+                TIMEOUT_SEC,
+                TimeUnit.SECONDS,
+            )
+            val peers = peersSnap.children.mapNotNull { child ->
+                child.key?.takeIf { child.getValue(Boolean::class.java) == true }
+            }.toSet()
+            assertTrue(peers.contains(uidA) && peers.contains(uidB))
+
+            val liveSnap = Tasks.await(
+                db.getReference(FamilyShare.LIVE_PATH).child(uidA).get(),
+                TIMEOUT_SEC,
+                TimeUnit.SECONDS,
+            )
+            assertNotNull(liveSnap.child("phone_a").child("pct").value)
+            assertEquals(81L, (liveSnap.child("phone_a").child("pct").value as Number).toLong())
+
+            try {
+                Tasks.await(db.getReference("s").child(uidA).get(), TIMEOUT_SEC, TimeUnit.SECONDS)
+                fail("B must not read A's /s")
+            } catch (e: Exception) {
+                assertTrue(
+                    "expected permission denied, got $e",
+                    e.toString().contains("Permission", ignoreCase = true),
+                )
+            }
+
+            val snapshots = Cloud.parseFamilyLiveOwner(uidA, liveSnap)
+            assertEquals(1, snapshots.size)
+            val pack = FamilyShare.composeDisplay(
+                ownRows = listOf(Gauge("Phone B", Kind.PHONE, 60, owner = "katya", sourceName = "phone_b")),
+                live = snapshots,
+                offlineForeign = emptyList(),
+                offlineUid = null,
+                currentUid = uidB,
+                membership = FamilyShare.Membership.Yes,
+                peers = peers,
+                nowMs = System.currentTimeMillis(),
+            )
+            Store.save(c, pack.rows)
+            Store.saveFamilyCache(c, pack.cacheUid, pack.foreignCache)
+            val keys = PhoneCirclePrefs.visible(c, Store.load(c)).map(CircleSlots::key).toSet()
+            assertEquals(setOf("phone|phone_b", "phone|f/$uidA/phone_a"), keys)
+            assertFalse(FamilyShare.seedOwnRemote(Store.load(c)).any { FamilyShare.isForeignFamilyRow(it) })
+        }
+        auth.signOut()
+    }
+
+    private fun step(name: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (e: AssertionError) {
+            throw AssertionError("step '$name': ${e.message}", e)
+        } catch (e: Exception) {
+            throw AssertionError("step '$name' failed: $e", e)
+        }
     }
 
     private fun arg(key: String): String {
@@ -147,7 +170,7 @@ class FamilyAuthRtdbInstrumentedTest {
         if (v.isNullOrBlank()) {
             fail(
                 "HARD FAIL: missing instrumentation arg '$key'. " +
-                    "CI must run seed_auth_rtdb_emulator.mjs and pass uid/email/password args.",
+                    "CI must run seed_auth_rtdb_emulator.mjs and export EMU_* env.",
             )
         }
         return v!!
@@ -177,7 +200,7 @@ class FamilyAuthRtdbInstrumentedTest {
         false
     }
 
-    private fun connectEmulators() {
+    private fun connectEmulators(): FirebaseDatabase {
         synchronized(lock) {
             if (FirebaseApp.getApps(c).isEmpty()) {
                 FirebaseApp.initializeApp(
@@ -190,11 +213,15 @@ class FamilyAuthRtdbInstrumentedTest {
                         .build(),
                 )
             }
+            val auth = FirebaseAuth.getInstance()
+            val db = FirebaseDatabase.getInstance()
             if (!emulatorsWired.get()) {
-                FirebaseAuth.getInstance().useEmulator(HOST, AUTH_PORT)
-                FirebaseDatabase.getInstance(DB_URL).useEmulator(HOST, DB_PORT)
+                // Must wire before any Auth/DB use on these instances.
+                auth.useEmulator(HOST, AUTH_PORT)
+                db.useEmulator(HOST, DB_PORT)
                 emulatorsWired.set(true)
             }
+            return db
         }
     }
 
@@ -205,7 +232,8 @@ class FamilyAuthRtdbInstrumentedTest {
         private const val PROJECT = "batarei-family-test"
         private const val API_KEY = "fake-api-key-for-emulator"
         private const val APP_ID = "1:123456789000:android:0123456789abcdef"
-        private const val DB_URL = "https://batarei-family-test-default-rtdb.firebaseio.com"
+        // Namespace must match rules-unit-testing projectId (not *-default-rtdb).
+        private const val DB_URL = "https://batarei-family-test.firebaseio.com"
         private const val TIMEOUT_SEC = 45L
         private val lock = Any()
         private val emulatorsWired = AtomicBoolean(false)

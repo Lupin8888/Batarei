@@ -309,6 +309,26 @@ class FamilyWidgetHostInstrumentedTest {
         File(artifactDir, "evidence.log").writeText(
             "PASS appWidgetId=$appWidgetId dig81=$dig81 dig22=$dig22 digOffline=$digOffline\n",
         )
+        publishArtifactsSurvivingUninstall()
+    }
+
+    /**
+     * connectedDebugAndroidTest uninstalls the app after the run, wiping
+     * Android/data/.../files. Copy evidence to /data/local/tmp for adb pull.
+     */
+    private fun publishArtifactsSurvivingUninstall() {
+        val dest = DURABLE_ARTIFACT_DIR
+        shell("rm -rf $dest")
+        shell("mkdir -p $dest")
+        val src = artifactDir.absolutePath
+        shell("cp -a $src/. $dest/")
+        shell("chmod -R a+rX $dest")
+        val listing = shell("ls -la $dest")
+        Log.i(TAG, "durable artifacts at $dest: $listing")
+        assertTrue(
+            "durable evidence.xml must exist at $dest",
+            shell("test -f $dest/evidence.xml && echo OK").contains("OK"),
+        )
     }
 
     /** Shell grantbind via UiAutomation; must run while [c.packageName] is installed. */
@@ -359,6 +379,7 @@ class FamilyWidgetHostInstrumentedTest {
             root.appendChild(m)
             TransformerFactory.newInstance().newTransformer()
                 .transform(DOMSource(doc), StreamResult(File(artifactDir, "evidence.xml")))
+            publishArtifactsSurvivingUninstall()
         } catch (_: Exception) {
         }
         fail(message)
@@ -398,5 +419,6 @@ class FamilyWidgetHostInstrumentedTest {
 
     companion object {
         private const val TAG = "FamilyWidgetHost"
+        const val DURABLE_ARTIFACT_DIR = "/data/local/tmp/batarei-widget-host"
     }
 }

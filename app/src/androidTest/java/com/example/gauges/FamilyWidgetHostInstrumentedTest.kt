@@ -1,44 +1,68 @@
 package com.example.gauges
 
-import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Bundle
+import android.util.Log
+import android.view.View
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.gauges.shared.CircleSlots
 import com.example.gauges.shared.Gauge
 import com.example.gauges.shared.Kind
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.w3c.dom.Document
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.security.MessageDigest
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.transform.TransformerFactory
+import javax.xml.transform.dom.DOMSource
+import javax.xml.transform.stream.StreamResult
 
 /**
- * Emulator E2E beyond prefs: family rows → Slots → ArcRenderer frames (same pipeline Glance uses),
- * AppWidgetHost bind when allowed, charge/temp change evidence, offline/restart, BT, colliding names.
+ * Placed-widget gate on emulator: real [AppWidgetHost] bind + visible [AppWidgetHostView],
+ * Glance update, and frame evidence captured from the host view (not ArcRenderer alone).
  *
- * One UI / physical homescreen: NOT verified here.
+ * Fails hard if bind / host view / frame change cannot be proved.
+ * One UI / physical launcher: NOT verified.
  */
 @RunWith(AndroidJUnit4::class)
 class FamilyWidgetHostInstrumentedTest {
 
     private val c get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private val instr get() = InstrumentationRegistry.getInstrumentation()
+    private lateinit var artifactDir: File
+    private var scenario: ActivityScenario<WidgetHostTestActivity>? = null
 
     @Before
     fun clear() {
         Cfg.p(c).edit().clear().apply()
+        artifactDir = File(c.getExternalFilesDir(null), "widget-host").apply { mkdirs() }
+        artifactDir.listFiles()?.forEach { it.delete() }
+    }
+
+    @After
+    fun tearDown() {
+        scenario?.onActivity { it.clearBoundWidget() }
+        scenario?.close()
+        scenario = null
     }
 
     @Test
-    fun placedWidgetPipelineChargeChangeOfflineAndCollidingNames() {
+    fun placedHostViewChargeTempBtAndSelection() {
         val ownPhone = Gauge("S23U", Kind.PHONE, 90, temp = 31.0, owner = "katya", sourceName = "phone_b")
         val foreignPhone = FamilyShare.Snapshot(
             "uidA", "S23U", "S23U", Kind.PHONE, 81, temp = 36.5, owner = "nick",
@@ -63,59 +87,89 @@ class FamilyWidgetHostInstrumentedTest {
         Store.save(c, pack.rows)
         Store.saveFamilyCache(c, pack.cacheUid, pack.foreignCache)
 
-        // Colliding display names stay distinct by foreign sourceName
         val keys = PhoneCirclePrefs.visible(c, Store.load(c)).map(CircleSlots::key).toSet()
-        assertTrue(keys.contains("phone|phone_b"))
-        assertTrue(keys.contains("phone|f/uidA/S23U"))
-        assertTrue(keys.contains("bt|f/uidA/buds"))
+        assertTrue(keys.containsAll(setOf("phone|phone_b", "phone|f/uidA/S23U", "bt|f/uidA/buds")))
         assertEquals(3, keys.size)
 
-        val widgetId = 4242
-        // Pin foreign phone into slot 0 (selection persistence)
-        Slots.set(c, widgetId, 0, CircleSlots.key(foreignPhone))
+        val dens = c.resources.displayMetrics.density
+        val widthPx = (180 * dens).toInt().coerceAtLeast(220)
+        val heightPx = (110 * dens).toInt().coerceAtLeast(140)
+
+        scenario = ActivityScenario.launch(WidgetHostTestActivity::class.java)
+        val am = AppWidgetManager.getInstance(c)
+        val provider = ComponentName(c, ArcReceiver2x1::class.java)
+        val info = am.installedProviders.firstOrNull { it.provider == provider }
+            ?: failGate("ArcReceiver2x1 provider not installed")
+
+        var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        scenario!!.onActivity { activity ->
+            appWidgetId = activity.host.allocateAppWidgetId()
+            val bound = try {
+                am.bindAppWidgetIdIfAllowed(appWidgetId, provider)
+            } catch (e: Exception) {
+                activity.host.deleteAppWidgetId(appWidgetId)
+                failGate("bindAppWidgetIdIfAllowed threw ${e.javaClass.simpleName}: ${e.message}")
+            }
+            if (!bound) {
+                activity.host.deleteAppWidgetId(appWidgetId)
+                failGate(
+                    "bindAppWidgetIdIfAllowed returned false for $provider. " +
+                        "CI must run `adb shell appwidget grantbind --package com.example.gauges --user 0` " +
+                        "and fail if grantbind fails (no || true).",
+                )
+            }
+            val opts = Bundle().apply {
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 180)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 180)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 110)
+            }
+            am.updateAppWidgetOptions(appWidgetId, opts)
+            activity.attachBoundWidget(appWidgetId, info, widthPx, heightPx)
+        }
+        assertTrue("allocated bound id required", appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID)
+        assertTrue(
+            "manager must list bound id",
+            am.getAppWidgetIds(provider).contains(appWidgetId),
+        )
+        Log.i(TAG, "BOUND ok appWidgetId=$appWidgetId")
+
+        // Selection / slots for the REAL bound id (not a fake 4242).
+        Slots.set(c, appWidgetId, 0, CircleSlots.key(foreignPhone))
         PhoneCirclePrefs.save(
             c,
-            PhoneCirclePrefs.get(c).copy(priority = listOf(
-                CircleSlots.key(foreignPhone),
-                CircleSlots.key(ownPhone),
-                CircleSlots.key(foreignBt),
-            )),
+            PhoneCirclePrefs.get(c).copy(
+                priority = listOf(
+                    CircleSlots.key(foreignPhone),
+                    CircleSlots.key(ownPhone),
+                    CircleSlots.key(foreignBt),
+                ),
+            ),
         )
 
-        val st = WCfg.of(c, widgetId)
-        val dens = c.resources.displayMetrics.density
-        val w = (180 * dens).toInt().coerceAtLeast(200)
-        val h = (110 * dens).toInt().coerceAtLeast(120)
-        val grid = ArcRenderer.grid(w, h, dens, st.scale)
+        runBlocking { updateCircleWidget(c, appWidgetId) }
+        waitForHostViewReady(widthPx, heightPx)
+        val frame81 = captureHostFrame("initial-81pct")
+        assertFalse("host frame must not be empty", bmpSameAsEmpty(frame81))
+        val dig81 = digest(frame81)
+        savePng(frame81, "frame-initial-81.png")
 
-        fun frame(): Pair<Bitmap, String> {
-            val slots = Slots.resolve(c, widgetId, grid.cols * grid.rows, Store.load(c))
-            assertTrue("widget slots must show devices", slots.any { it != null })
-            assertEquals(
-                "pinned foreign phone stays in slot 0",
-                CircleSlots.key(foreignPhone),
-                slots[0]?.let(CircleSlots::key),
-            )
-            val bmp = ArcRenderer.render(c, w, h, grid, slots, st)
-            assertFalse(bmpSameAsEmpty(bmp))
-            return bmp to digest(bmp)
-        }
-
-        val (bmp81, dig81) = frame()
-        assertTrue(bmp81.width > 0 && bmp81.height > 0)
-
-        // Charge + temp change for foreign phone → new Glance-equivalent frame
+        // Change foreign phone charge+temp; BT row still in Store; selection pin retained.
         val updated = Store.load(c).map {
             if (it.stableName == foreignPhone.stableName) it.copy(pct = 22, temp = 41.0) else it
         }
+        assertTrue(updated.any { it.kind == Kind.BT && FamilyShare.isForeignFamilyRow(it) })
         Store.save(c, updated)
-        val (bmp22, dig22) = frame()
-        assertNotEquals("frame digest must change when charge/temp change", dig81, dig22)
-        assertTrue("some pixels must differ after charge/temp change", bitmapsDiffer(bmp81, bmp22))
+        assertEquals(CircleSlots.key(foreignPhone), Slots.get(c, appWidgetId)[0])
+        runBlocking { updateCircleWidget(c, appWidgetId) }
+        waitForHostFrameChange(dig81, widthPx, heightPx, "charge-temp-22")
+        val frame22 = captureHostFrame("changed-22pct")
+        val dig22 = digest(frame22)
+        savePng(frame22, "frame-changed-22.png")
+        assertNotEquals("host view frame digest must change after charge/temp", dig81, dig22)
+        assertTrue("host view pixels must differ after charge/temp", bitmapsDiffer(frame81, frame22))
 
-        // Persist selection across restart simulation
-        val pinBefore = Slots.get(c, widgetId)[0]
-        assertEquals(CircleSlots.key(foreignPhone), pinBefore)
+        // Offline/restart-style: seed own, keep uid-bound foreign cache + slot pin on same bound id
         val seed = FamilyShare.seedOwnRemote(Store.load(c))
         assertTrue(seed.none { FamilyShare.isForeignFamilyRow(it) })
         val (uid, foreign) = Store.loadFamilyCache(c)
@@ -133,7 +187,12 @@ class FamilyWidgetHostInstrumentedTest {
             offlineStaleMs = 0L,
         )
         Store.save(c, offline.rows)
-        assertEquals(pinBefore, Slots.get(c, widgetId)[0])
+        assertEquals(CircleSlots.key(foreignPhone), Slots.get(c, appWidgetId)[0])
+        runBlocking { updateCircleWidget(c, appWidgetId) }
+        waitForHostFrameChange(dig22, widthPx, heightPx, "offline-redraw")
+        val frameOff = captureHostFrame("offline")
+        savePng(frameOff, "frame-offline.png")
+        assertNotEquals(dig22, digest(frameOff))
         assertEquals(
             listOf(
                 CircleSlots.key(foreignPhone),
@@ -142,62 +201,148 @@ class FamilyWidgetHostInstrumentedTest {
             ),
             PhoneCirclePrefs.get(c).priority,
         )
-        val (_, digOffline) = frame()
-        assertNotEquals(dig22, digOffline) // offline stale/own pct change redraws
 
-        // AppWidgetHost bind attempt (CI grants bind when scripted)
-        val hostEvidence = tryBindHostAndUpdate()
-        assertNotNull(hostEvidence)
-        // One UI / physical launcher: NOT verified — only emulator host/bind + renderer frames.
+        writeEvidenceXml(
+            appWidgetId = appWidgetId,
+            dig81 = dig81,
+            dig22 = dig22,
+            digOffline = digest(frameOff),
+            boundIds = am.getAppWidgetIds(provider).toList(),
+        )
+        Log.i(TAG, "GATE PASS hostView frames boundId=$appWidgetId dig81=$dig81 dig22=$dig22")
     }
 
-    private fun tryBindHostAndUpdate(): String {
-        val am = AppWidgetManager.getInstance(c)
-        val provider = ComponentName(c, ArcReceiver2x1::class.java)
-        val info = am.installedProviders.firstOrNull { it.provider == provider }
-            ?: return "FAIL: ArcReceiver2x1 provider missing"
-        val host = AppWidgetHost(c, HOST_ID)
-        host.startListening()
-        val id = host.allocateAppWidgetId()
-        val bound = try {
-            am.bindAppWidgetIdIfAllowed(id, provider)
-        } catch (e: Exception) {
-            host.deleteAppWidgetId(id)
-            host.stopListening()
-            return "FAIL: bind threw ${e.javaClass.simpleName}: ${e.message}"
+    private fun waitForHostViewReady(widthPx: Int, heightPx: Int) {
+        val deadline = System.currentTimeMillis() + 20_000
+        while (System.currentTimeMillis() < deadline) {
+            var ready = false
+            scenario!!.onActivity { activity ->
+                val v = activity.hostView
+                ready = v != null && v.width >= widthPx / 2 && v.height >= heightPx / 2
+            }
+            if (ready) {
+                // Give Glance a moment to push RemoteViews after updateCircleWidget.
+                Thread.sleep(750)
+                return
+            }
+            Thread.sleep(200)
         }
-        if (!bound) {
-            host.deleteAppWidgetId(id)
-            host.stopListening()
-            // Soft evidence: provider exists; bind needs grantbind (CI script). Still have frame proof above.
-            return "BOUND=false provider=${info.provider.className} (frame path still proven; One UI NOT verified)"
+        failGate("AppWidgetHostView never became ready (size)")
+    }
+
+    private fun waitForHostFrameChange(
+        previousDigest: String,
+        widthPx: Int,
+        heightPx: Int,
+        label: String,
+    ) {
+        val deadline = System.currentTimeMillis() + 25_000
+        var last = previousDigest
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(500)
+            waitForHostViewReady(widthPx, heightPx)
+            val bmp = captureHostFrame("poll-$label")
+            last = digest(bmp)
+            if (last != previousDigest && !bmpSameAsEmpty(bmp)) return
         }
-        return try {
-            runBlocking { updateCircleWidget(c, id) }
-            val ids = am.getAppWidgetIds(provider)
-            assertTrue(ids.contains(id))
-            "BOUND=true appWidgetId=$id ids=${ids.size}"
-        } finally {
-            host.deleteAppWidgetId(id)
-            host.stopListening()
+        failGate("host view frame did not change for '$label' (still $last)")
+    }
+
+    private fun captureHostFrame(label: String): Bitmap {
+        var bmp: Bitmap? = null
+        scenario!!.onActivity { activity ->
+            val v = activity.hostView
+                ?: failGate("hostView null while capturing $label")
+            if (v.width <= 0 || v.height <= 0) {
+                failGate("hostView has zero size while capturing $label")
+            }
+            // Force a draw of the attached RemoteViews hierarchy.
+            v.measure(
+                View.MeasureSpec.makeMeasureSpec(v.width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(v.height, View.MeasureSpec.EXACTLY),
+            )
+            v.layout(v.left, v.top, v.left + v.width, v.top + v.height)
+            val out = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            v.draw(canvas)
+            bmp = out
         }
+        return bmp ?: failGate("captureHostFrame produced null for $label")
+    }
+
+    private fun savePng(bmp: Bitmap, name: String) {
+        val file = File(artifactDir, name)
+        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        Log.i(TAG, "artifact ${file.absolutePath} bytes=${file.length()}")
+    }
+
+    private fun writeEvidenceXml(
+        appWidgetId: Int,
+        dig81: String,
+        dig22: String,
+        digOffline: String,
+        boundIds: List<Int>,
+    ) {
+        val doc: Document = DocumentBuilderFactory.newInstance().newDocumentBuilder().newDocument()
+        val root = doc.createElement("familyWidgetHostEvidence")
+        doc.appendChild(root)
+        fun el(name: String, value: String) {
+            val e = doc.createElement(name)
+            e.textContent = value
+            root.appendChild(e)
+        }
+        el("gate", "PASS")
+        el("appWidgetId", appWidgetId.toString())
+        el("boundIds", boundIds.joinToString(","))
+        el("digestInitial81", dig81)
+        el("digestChanged22", dig22)
+        el("digestOffline", digOffline)
+        el("artifactDir", artifactDir.absolutePath)
+        el("oneUiPhysical", "NOT_VERIFIED")
+        val out = File(artifactDir, "evidence.xml")
+        TransformerFactory.newInstance().newTransformer()
+            .transform(DOMSource(doc), StreamResult(out))
+        File(artifactDir, "evidence.log").writeText(
+            "PASS appWidgetId=$appWidgetId dig81=$dig81 dig22=$dig22 digOffline=$digOffline\n",
+        )
+    }
+
+    private fun failGate(message: String): Nothing {
+        Log.e(TAG, "GATE FAIL: $message")
+        try {
+            File(artifactDir, "evidence.log").writeText("FAIL $message\n")
+            val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().newDocument()
+            val root = doc.createElement("familyWidgetHostEvidence")
+            doc.appendChild(root)
+            val e = doc.createElement("gate")
+            e.textContent = "FAIL"
+            root.appendChild(e)
+            val m = doc.createElement("message")
+            m.textContent = message
+            root.appendChild(m)
+            TransformerFactory.newInstance().newTransformer()
+                .transform(DOMSource(doc), StreamResult(File(artifactDir, "evidence.xml")))
+        } catch (_: Exception) {
+        }
+        fail(message)
+        throw AssertionError(message)
     }
 
     private fun digest(bmp: Bitmap): String {
         val out = ByteArrayOutputStream()
         bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
-        val md = MessageDigest.getInstance("SHA-256")
-        return md.digest(out.toByteArray()).joinToString("") { "%02x".format(it) }
+        return MessageDigest.getInstance("SHA-256")
+            .digest(out.toByteArray())
+            .joinToString("") { "%02x".format(it) }
     }
 
     private fun bmpSameAsEmpty(bmp: Bitmap): Boolean {
-        // Fully transparent/black empty would be suspicious for a rendered gauge strip.
         var colored = 0
         val step = maxOf(1, bmp.width / 20)
         for (x in 0 until bmp.width step step) {
             for (y in 0 until bmp.height step step) {
                 val p = bmp.getPixel(x, y)
-                if ((p ushr 24) != 0 && p != 0) colored++
+                if ((p ushr 24) != 0 && p != 0 && p != 0xFF202020.toInt()) colored++
             }
         }
         return colored < 3
@@ -215,6 +360,6 @@ class FamilyWidgetHostInstrumentedTest {
     }
 
     companion object {
-        private const val HOST_ID = 0xBA77
+        private const val TAG = "FamilyWidgetHost"
     }
 }

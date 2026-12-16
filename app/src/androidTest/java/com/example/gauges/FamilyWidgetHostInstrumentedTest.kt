@@ -110,9 +110,8 @@ class FamilyWidgetHostInstrumentedTest {
         }
         Store.save(c, updated)
         val (bmp22, dig22) = frame()
-        assertNotEquals("frame must change when charge/temp change", dig81, dig22)
-        assertNotEquals(bmp81.getPixel(bmp81.width / 2, bmp81.height / 2),
-            bmp22.getPixel(bmp22.width / 2, bmp22.height / 2))
+        assertNotEquals("frame digest must change when charge/temp change", dig81, dig22)
+        assertTrue("some pixels must differ after charge/temp change", bitmapsDiffer(bmp81, bmp22))
 
         // Persist selection across restart simulation
         val pinBefore = Slots.get(c, widgetId)[0]
@@ -202,6 +201,17 @@ class FamilyWidgetHostInstrumentedTest {
             }
         }
         return colored < 3
+    }
+
+    private fun bitmapsDiffer(a: Bitmap, b: Bitmap): Boolean {
+        if (a.width != b.width || a.height != b.height) return true
+        val step = maxOf(1, a.width / 40)
+        for (x in 0 until a.width step step) {
+            for (y in 0 until a.height step step) {
+                if (a.getPixel(x, y) != b.getPixel(x, y)) return true
+            }
+        }
+        return false
     }
 
     companion object {

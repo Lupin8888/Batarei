@@ -136,4 +136,6 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: ./gradlew --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.gauges.FamilyFlowInstrumentedTest,com.example.gauges.FamilyAuthRtdbInstrumentedTest
+          script: |
+            adb shell cmd appwidget grantbind --package com.example.gauges --user 0 || true
+            ./gradlew --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.package=com.example.gauges

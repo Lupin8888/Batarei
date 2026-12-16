@@ -136,27 +136,8 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: |
-            set -e
-            # Hard-fail grantbind (no || true): placed-widget gate requires real bind.
-            if ! adb shell appwidget grantbind --package com.example.gauges --user 0; then
-              echo "grantbind via appwidget failed; trying cmd appwidget"
-              adb shell cmd appwidget grantbind --package com.example.gauges --user 0
-            fi
-            set +e
-            ./gradlew --no-daemon :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.package=com.example.gauges
-            TEST_STATUS=$?
-            set -e
-            mkdir -p "$RUNNER_TEMP/widget-host-artifacts"
-            adb pull /sdcard/Android/data/com.example.gauges/files/widget-host "$RUNNER_TEMP/widget-host-artifacts/" 2>/dev/null || \
-              adb pull /storage/emulated/0/Android/data/com.example.gauges/files/widget-host "$RUNNER_TEMP/widget-host-artifacts/" 2>/dev/null || true
-            echo "widget-host artifacts:"; ls -laR "$RUNNER_TEMP/widget-host-artifacts" || true
-            if [ "$TEST_STATUS" -eq 0 ]; then
-              test -f "$RUNNER_TEMP/widget-host-artifacts/widget-host/evidence.xml" -o -f "$RUNNER_TEMP/widget-host-artifacts/evidence.xml"
-              grep -q '>PASS<' "$RUNNER_TEMP/widget-host-artifacts/widget-host/evidence.xml" \
-                2>/dev/null || grep -q '>PASS<' "$RUNNER_TEMP/widget-host-artifacts/evidence.xml"
-            fi
-            exit "$TEST_STATUS"
+          # Single line: android-emulator-runner runs each script line as `sh -c`.
+          script: bash tools/ci/run_family_instrumentation.sh
       - name: Upload widget-host evidence
         if: always()
         uses: actions/upload-artifact@v4

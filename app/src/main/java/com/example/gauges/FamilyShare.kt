@@ -4,21 +4,27 @@ import com.example.gauges.shared.Gauge
 import com.example.gauges.shared.Kind
 
 /**
- * Каркас выборочного семейного доступа (проекция share, не чтение чужого `/s/{uid}`).
- * Пока только модель + merge для unit-тестов / эмулятора; LiveService и production rules не подключены.
+ * Семейная витрина текущих показаний (продуктовое решение 16.12.2026).
+ *
+ * Предустановленная семья: членство проверяется **на сервере**
+ * (`/family/config/members/{uid}`, пишет только Admin; в APK/Git uid/email не хардкодим).
+ * После обычного входа клиент читает `/family/live/…` и сливает в Store.
+ * Нет приглашений, QR, экранов выдачи/отзыва grant.
+ *
+ * Личные `/s/{uid}` (аналитика, история, настройки) и Geely **не** открываются семье.
+ * LiveService пока не подключён — только модель + merge для тестов / будущего эмулятора.
  */
 object FamilyShare {
-    /** Whitelist полей текущей телеметрии в share-снимке. */
+    const val CONFIG_MEMBERS = "family/config/members"
+    const val LIVE_PATH = "family/live"
+
+    /** Whitelist полей текущей телеметрии в family live. */
     val TELEMETRY_FIELDS = setOf(
         "name", "kind", "pct", "temp", "charging", "ts", "form", "owner", "deviceKey", "ownerUid",
     )
 
-    data class Grant(
-        val ownerUid: String,
-        val viewerUid: String,
-        val deviceKey: String,
-        val read: Boolean = true,
-    )
+    /** Что допускается в семейную витрину, если устройство реально публикует данные. */
+    fun isShowcaseKind(kind: String) = kind == Kind.PHONE || kind == Kind.WATCH || kind == Kind.BT
 
     data class Snapshot(
         val ownerUid: String,
@@ -45,7 +51,7 @@ object FamilyShare {
         )
     }
 
-    /** Стабильный ключ дедупа: владелец + тип + deviceKey (не отображаемое имя). */
+    /** Стабильный ключ дедупа: владелец-аккаунт + тип + deviceKey. */
     fun rowId(ownerUid: String, kind: String, deviceKey: String) =
         listOf(ownerUid, kind, deviceKey).joinToString("|")
 
@@ -53,40 +59,49 @@ object FamilyShare {
         rowId(ownerUid, g.kind, g.stableName)
 
     /**
-     * Склеивает свои строки с выданными снимками.
-     * Geely (CAR/FUEL) из share отбрасывается — машина не входит в семейный grant.
-     * Дубликаты: свой ряд побеждает при совпадении rowId; иначе первый granted.
+     * Серверная проверка членства (зеркало rules): не член семьи → пустая витрина.
+     * Список members приходит с сервера / из эмулятора, не из APK.
+     */
+    fun canReadFamilyLive(viewerUid: String, members: Set<String>): Boolean =
+        viewerUid.isNotBlank() && viewerUid in members
+
+    /**
+     * Снимки, видимые зрителю: только члены семьи, только showcase-kinds (не Geely).
+     */
+    fun visibleSnapshots(
+        viewerUid: String,
+        members: Set<String>,
+        live: List<Snapshot>,
+    ): List<Snapshot> {
+        if (!canReadFamilyLive(viewerUid, members)) return emptyList()
+        return live.filter { it.ownerUid in members && isShowcaseKind(it.kind) }
+    }
+
+    /**
+     * Свои строки + семейная витрина. Свой ряд побеждает при том же rowId.
+     * Geely (CAR/FUEL) из live отбрасывается всегда.
      */
     fun mergeRows(
         own: List<Gauge>,
         ownUid: String,
-        granted: List<Snapshot>,
-        activeGrants: Set<Pair<String, String>> = emptySet(),
+        familyLive: List<Snapshot>,
+        members: Set<String>,
     ): List<Gauge> {
-        val allowed = if (activeGrants.isEmpty()) {
-            granted
-        } else {
-            granted.filter { (it.ownerUid to it.deviceKey) in activeGrants && it.kind != Kind.CAR && it.kind != Kind.FUEL }
-        }
+        val visible = visibleSnapshots(ownUid, members, familyLive)
         val out = LinkedHashMap<String, Gauge>()
         for (g in own) out[rowId(ownUid, g)] = g
-        for (s in allowed) {
-            if (s.kind == Kind.CAR || s.kind == Kind.FUEL) continue
+        for (s in visible) {
             val id = rowId(s.ownerUid, s.kind, s.deviceKey)
             if (id !in out) out[id] = s.toGauge()
         }
         return out.values.toList()
     }
 
-    /** После отзыва: убрать строки владельца/устройства; оставшиеся не помечаем свежими. */
-    fun applyRevoke(rows: List<Gauge>, ownerUid: String, deviceKey: String): List<Gauge> =
-        rows.filterNot { it.owner == ownerUid && it.stableName == deviceKey ||
-            (it.sourceName == deviceKey && it.owner == ownerUid) }
+    /** Участника убрали из members (Admin) — его строки исчезают из кэша витрины. */
+    fun dropMember(rows: List<Gauge>, removedUid: String): List<Gauge> =
+        rows.filterNot { it.owner == removedUid }
 
-    fun applyRevoke(rows: List<Gauge>, grant: Grant): List<Gauge> =
-        applyRevoke(rows, grant.ownerUid, grant.deviceKey)
-
-    /** Потеря сети / устаревание: ts старше maxAgeMs → note "stale". */
+    /** Потеря сети: ts старше maxAgeMs → note "stale". */
     fun markStale(rows: List<Gauge>, nowMs: Long, maxAgeMs: Long): List<Gauge> =
         rows.map { g ->
             if (g.ts > 0L && nowMs - g.ts > maxAgeMs) {
@@ -95,4 +110,22 @@ object FamilyShare {
         }
 
     fun isStale(g: Gauge) = g.note.contains("stale")
+
+    /** Что телефон может публиковать в /family/live (если есть реальные данные). */
+    fun snapshotFromGauge(ownerUid: String, g: Gauge): Snapshot? {
+        if (!isShowcaseKind(g.kind)) return null
+        val key = g.stableName.ifBlank { return null }
+        return Snapshot(
+            ownerUid = ownerUid,
+            deviceKey = key,
+            name = g.name,
+            kind = g.kind,
+            pct = g.pct,
+            temp = g.temp,
+            charging = g.charging,
+            ts = g.ts,
+            form = g.form,
+            owner = g.owner.ifEmpty { ownerUid },
+        )
+    }
 }

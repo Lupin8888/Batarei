@@ -4,14 +4,17 @@ import com.example.gauges.shared.Gauge
 import com.example.gauges.shared.Kind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Каркас семейного доступа: merge / dedupe / revoke / stale.
- * Без Firebase Emulator (отдельный этап); production rules не затрагиваются.
+ * Семейная витрина: предустановленные members, без invite/grant.
+ * Синтетические uid; production rules не затрагиваются.
  */
 class FamilyAccessMergeTest {
+
+    private val members = setOf("uidA", "uidB", "uidC")
 
     private fun snap(
         ownerUid: String,
@@ -31,48 +34,60 @@ class FamilyAccessMergeTest {
     )
 
     @Test
-    fun mergeAddsOnlyGrantedDevices() {
-        val own = listOf(Gauge("MyPhone", Kind.PHONE, 80, sourceName = "my_phone"))
-        val granted = listOf(
-            snap("ownerB", "phone_a", "Relative A", pct = 70),
-            snap("ownerB", "phone_b", "Relative B", pct = 40),
+    fun nonMemberSeesNoFamilyLive() {
+        val live = listOf(snap("uidB", "phone_b", "B"))
+        assertTrue(FamilyShare.visibleSnapshots("stranger", members, live).isEmpty())
+        val merged = FamilyShare.mergeRows(
+            own = listOf(Gauge("Mine", Kind.PHONE, 10, sourceName = "mine")),
+            ownUid = "stranger",
+            familyLive = live,
+            members = members,
         )
-        val active = setOf("ownerB" to "phone_a")
-        val merged = FamilyShare.mergeRows(own, "ownerA", granted, active)
-        assertEquals(2, merged.size)
-        assertTrue(merged.any { it.stableName == "my_phone" })
-        assertTrue(merged.any { it.stableName == "phone_a" && it.pct == 70 })
-        assertFalse(merged.any { it.stableName == "phone_b" })
+        assertEquals(1, merged.size)
+        assertEquals("mine", merged.single().stableName)
     }
 
     @Test
-    fun mergeDropsCarAndFuelEvenIfListed() {
-        val granted = listOf(
-            snap("ownerB", "car", "Geely · заряд", Kind.CAR, 47),
-            snap("ownerB", "phone_a", "Phone", pct = 10),
+    fun memberSeesAllFamilyShowcaseDevices() {
+        val own = listOf(Gauge("MyPhone", Kind.PHONE, 80, sourceName = "my_phone"))
+        val live = listOf(
+            snap("uidB", "phone_b", "Relative phone", pct = 70),
+            snap("uidB", "watch_b", "Relative watch", Kind.WATCH, pct = 55),
+            snap("uidC", "bt_buds", "Buds", Kind.BT, pct = 40),
         )
-        val active = setOf("ownerB" to "car", "ownerB" to "phone_a")
-        val merged = FamilyShare.mergeRows(emptyList(), "viewer", granted, active)
+        val merged = FamilyShare.mergeRows(own, "uidA", live, members)
+        assertEquals(4, merged.size)
+        assertTrue(merged.any { it.kind == Kind.WATCH && it.pct == 55 })
+        assertTrue(merged.any { it.kind == Kind.BT && it.pct == 40 })
+    }
+
+    @Test
+    fun mergeDropsCarAndFuelEvenIfPresentInLive() {
+        val live = listOf(
+            snap("uidB", "car", "Geely · заряд", Kind.CAR, 47),
+            snap("uidB", "phone_b", "Phone", pct = 10),
+        )
+        val merged = FamilyShare.mergeRows(emptyList(), "uidA", live, members)
         assertEquals(1, merged.size)
         assertEquals(Kind.PHONE, merged.single().kind)
     }
 
     @Test
     fun dedupePrefersOwnRowSameKey() {
-        val own = listOf(Gauge("Same", Kind.PHONE, 99, owner = "ownerA", sourceName = "dev1"))
-        val granted = listOf(snap("ownerA", "dev1", "Same", pct = 1))
-        val merged = FamilyShare.mergeRows(own, "ownerA", granted)
+        val own = listOf(Gauge("Same", Kind.PHONE, 99, owner = "uidA", sourceName = "dev1"))
+        val live = listOf(snap("uidA", "dev1", "Same", pct = 1))
+        val merged = FamilyShare.mergeRows(own, "uidA", live, members)
         assertEquals(1, merged.size)
         assertEquals(99, merged.single().pct)
     }
 
     @Test
-    fun revokeRemovesGrantedRow() {
+    fun dropMemberRemovesTheirRows() {
         val rows = listOf(
-            Gauge("Mine", Kind.PHONE, 80, owner = "ownerA", sourceName = "mine"),
-            Gauge("Theirs", Kind.PHONE, 55, owner = "ownerB", sourceName = "phone_a"),
+            Gauge("Mine", Kind.PHONE, 80, owner = "uidA", sourceName = "mine"),
+            Gauge("Theirs", Kind.PHONE, 55, owner = "uidB", sourceName = "phone_b"),
         )
-        val after = FamilyShare.applyRevoke(rows, FamilyShare.Grant("ownerB", "ownerA", "phone_a"))
+        val after = FamilyShare.dropMember(rows, "uidB")
         assertEquals(1, after.size)
         assertEquals("mine", after.single().stableName)
     }
@@ -95,5 +110,31 @@ class FamilyAccessMergeTest {
         val b = FamilyShare.rowId("u1", Gauge("New Label", Kind.PHONE, 1, sourceName = "id_abc"))
         assertEquals(a, b)
         assertFalse(a == FamilyShare.rowId("u2", Kind.PHONE, "id_abc"))
+    }
+
+    @Test
+    fun snapshotFromGaugeSkipsGeelyAllowsWatchAndBt() {
+        assertNull(
+            FamilyShare.snapshotFromGauge(
+                "uidA",
+                Gauge("Geely · заряд", Kind.CAR, 47, sourceName = "car"),
+            ),
+        )
+        val watch = FamilyShare.snapshotFromGauge(
+            "uidA",
+            Gauge("Часы", Kind.WATCH, 60, sourceName = "watch"),
+        )
+        assertEquals(Kind.WATCH, watch!!.kind)
+        val bt = FamilyShare.snapshotFromGauge(
+            "uidA",
+            Gauge("Buds", Kind.BT, 30, sourceName = "aa:bb"),
+        )
+        assertEquals(Kind.BT, bt!!.kind)
+    }
+
+    @Test
+    fun outsiderMemberListCannotReadEvenWithLiveData() {
+        assertFalse(FamilyShare.canReadFamilyLive("uidX", members))
+        assertTrue(FamilyShare.canReadFamilyLive("uidA", members))
     }
 }

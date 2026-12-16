@@ -42,8 +42,8 @@ jobs:
         run: |
           npm --prefix tools/family-rules install
           npx --yes firebase-tools@13 emulators:exec --only database "npm --prefix tools/family-rules test"
-      - name: Family flow Robolectric (Store/Pick/restart)
-        run: ./gradlew --no-daemon :app:testReleaseUnitTest --tests com.example.gauges.FamilyCacheStoreTest --tests com.example.gauges.FamilyAccessMergeTest
+      - name: Family flow Robolectric (Store/Pick/restart/AB fixture)
+        run: ./gradlew --no-daemon :app:testReleaseUnitTest --tests com.example.gauges.FamilyCacheStoreTest --tests com.example.gauges.FamilyAccessMergeTest --tests com.example.gauges.FamilyAbWidgetPathTest
       - name: Test publishing with stubbed services
         run: |
           node tools/test_apps_scripts.mjs

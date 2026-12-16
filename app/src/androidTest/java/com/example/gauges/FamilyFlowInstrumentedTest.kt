@@ -89,4 +89,45 @@ class FamilyFlowInstrumentedTest {
         assertFalse(Store.load(c).any { FamilyShare.isForeignFamilyRow(it) })
         assertTrue(Store.loadFamilyCache(c).second.isEmpty())
     }
+
+    /**
+     * Same shape as tools/family-rules AB fixture + Robolectric FamilyAbWidgetPathTest:
+     * live tree → Store → Pick keys → Slots.resolve → prefs survive restart.
+     * Still not live Auth/RTDB on device and not Glance homescreen pixels.
+     */
+    @Test
+    fun abLiveFixtureShapeToSlotsAndPrefs() {
+        val live = listOf(
+            FamilyShare.Snapshot("uidA", "phone_a", "phone_a", Kind.PHONE, 81, owner = "nick"),
+            FamilyShare.Snapshot("uidA", "watch_a", "watch_a", Kind.WATCH, 55, owner = "nick"),
+            FamilyShare.Snapshot("uidA", "bt_a", "bt_a", Kind.BT, 22, owner = "nick"),
+        )
+        val pack = FamilyShare.composeDisplay(
+            ownRows = listOf(Gauge("Phone B", Kind.PHONE, 60, owner = "katya", sourceName = "phone_b")),
+            live = live,
+            offlineForeign = emptyList(),
+            offlineUid = null,
+            currentUid = "uidB",
+            membership = FamilyShare.Membership.Yes,
+            peers = setOf("uidA", "uidB"),
+            nowMs = 1_700_000_000_100L,
+        )
+        Store.save(c, pack.rows)
+        Store.saveFamilyCache(c, pack.cacheUid, pack.foreignCache)
+        val keys = PhoneCirclePrefs.visible(c, Store.load(c)).map(CircleSlots::key).toSet()
+        assertEquals(
+            setOf(
+                "phone|phone_b",
+                "phone|f/uidA/phone_a",
+                "watch|f/uidA/watch_a",
+                "bt|f/uidA/bt_a",
+            ),
+            keys,
+        )
+        val slots = Slots.resolve(c, id = 7, n = 4, data = Store.load(c))
+        assertEquals(4, slots.size)
+        assertTrue(slots.filterNotNull().size >= 3)
+        PhoneCirclePrefs.save(c, PhoneCirclePrefs.get(c).copy(priority = keys.toList()))
+        assertEquals(keys.toList(), PhoneCirclePrefs.get(c).priority)
+    }
 }

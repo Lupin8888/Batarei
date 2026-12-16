@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node family_rules_test.mjs"
+    "test": "node family_rules_test.mjs && node family_live_ab_test.mjs"
   },
   "dependencies": {
     "@firebase/rules-unit-testing": "^4.0.1",

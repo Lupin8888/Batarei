@@ -36,6 +36,8 @@ jobs:
             echo "BATAREI_KEY_ALIAS=batarei-ci"
             echo "BATAREI_KEY_PASSWORD=android"
           } >> "$GITHUB_ENV"
+      - name: Self-test gradle_retry status capture
+        run: bash tools/ci/test_gradle_retry.sh
       - name: Build phone and Wear APKs and run unit tests
         run: ./gradlew --no-daemon :app:assembleRelease :app:testReleaseUnitTest :wear:testReleaseUnitTest :shared:testReleaseUnitTest
       - name: Family RTDB rules (Database emulator, draft only)
@@ -93,6 +95,8 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Self-test gradle_retry status capture
+        run: bash tools/ci/test_gradle_retry.sh
       - name: Start Firebase Auth+Database emulators and seed uidA/uidB
         run: |
           npm --prefix tools/family-rules install

@@ -5,27 +5,25 @@
 # Evidence is copied by the test to /data/local/tmp (survives post-test uninstall).
 set -euo pipefail
 
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# shellcheck source=gradle_retry.sh
+source "$ROOT/tools/ci/gradle_retry.sh"
+
 ART="${RUNNER_TEMP:-/tmp}/widget-host-artifacts"
 mkdir -p "$ART"
 PKG=com.example.gauges
 DURABLE=/data/local/tmp/batarei-widget-host
 
-echo "== assemble + install debug APKs =="
-gradle_retry() {
-  local attempt=1
-  local max=4
-  local delay=8
-  while true; do
-    if "$@"; then return 0; fi
-    local ec=$?
-    if [ "$attempt" -ge "$max" ]; then return "$ec"; fi
-    echo "gradle failed (exit=$ec); retry $attempt/$max after ${delay}s (Maven 429 soft)"
-    sleep "$delay"
-    attempt=$((attempt + 1))
-    delay=$((delay * 2))
-  done
+clear_attempt_evidence() {
+  # Per-attempt wipe so a prior PASS cannot mask a later FAIL.
+  adb shell rm -rf "$DURABLE" 2>/dev/null || true
+  rm -rf "${ART:?}/batarei-widget-host" "${ART:?}/app-files" 2>/dev/null || true
+  rm -f "${ART:?}/evidence.xml" 2>/dev/null || true
+  mkdir -p "$ART"
 }
-gradle_retry ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+
+echo "== assemble + install debug APKs =="
+gradle_retry_transient ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
 adb install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
@@ -39,16 +37,20 @@ else
   exit 1
 fi
 
-adb shell rm -rf "$DURABLE"
-
+echo "== connectedDebugAndroidTest =="
+# Wipe evidence before every attempt (including transient retries).
+run_connected() {
+  clear_attempt_evidence
+  ./gradlew --no-daemon :app:connectedDebugAndroidTest \
+    -Pandroid.testInstrumentationRunnerArguments.package=com.example.gauges \
+    -Pandroid.experimental.testOptions.uninstallAfterRun=false
+}
 set +e
-gradle_retry ./gradlew --no-daemon :app:connectedDebugAndroidTest \
-  -Pandroid.testInstrumentationRunnerArguments.package=com.example.gauges \
-  -Pandroid.experimental.testOptions.uninstallAfterRun=false
+gradle_retry_transient run_connected
 TEST_STATUS=$?
 set -e
 
-echo "== pull durable widget-host evidence =="
+echo "== pull durable widget-host evidence (this attempt only) =="
 adb pull "$DURABLE" "$ART/" 2>/dev/null || true
 adb pull /sdcard/Android/data/com.example.gauges/files/widget-host "$ART/app-files/" 2>/dev/null || true
 adb pull /storage/emulated/0/Android/data/com.example.gauges/files/widget-host "$ART/app-files/" 2>/dev/null || true
@@ -56,7 +58,6 @@ echo "widget-host artifacts:"
 ls -laR "$ART" || true
 adb logcat -d -s FamilyWidgetHost:I FamilyWidgetHost:E | tail -n 80 || true
 
-# Prefer durable path, then app-files fallback
 EVID=""
 for cand in \
   "$ART/batarei-widget-host/evidence.xml" \
@@ -67,17 +68,24 @@ do
   if [ -f "$cand" ]; then EVID="$cand"; break; fi
 done
 
-if [ "$TEST_STATUS" -eq 0 ]; then
-  if [ -z "$EVID" ]; then
-    echo "FATAL: evidence.xml missing after green tests (uninstall likely wiped app files)"
-    exit 1
-  fi
-  grep -q '>PASS<' "$EVID" || {
-    echo "FATAL: evidence.xml gate is not PASS ($EVID)"
+if [ "$TEST_STATUS" -ne 0 ]; then
+  if [ -n "$EVID" ] && grep -q '>PASS<' "$EVID"; then
+    echo "FATAL: tests failed (exit=$TEST_STATUS) but evidence.xml says PASS — refusing stale PASS mask"
     cat "$EVID" || true
     exit 1
-  }
-  echo "evidence OK: $EVID"
+  fi
+  echo "instrumentation failed exit=$TEST_STATUS"
+  exit "$TEST_STATUS"
 fi
 
-exit "$TEST_STATUS"
+if [ -z "$EVID" ]; then
+  echo "FATAL: evidence.xml missing after green tests"
+  exit 1
+fi
+grep -q '>PASS<' "$EVID" || {
+  echo "FATAL: evidence.xml gate is not PASS ($EVID)"
+  cat "$EVID" || true
+  exit 1
+}
+echo "evidence OK: $EVID"
+exit 0

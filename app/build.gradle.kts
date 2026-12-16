@@ -36,6 +36,19 @@ android {
         buildConfigField("String", "SHEET_ID", fbq("sheetId"))   // Google Таблица Ника «Батареи · аналитика» (0.41)
         buildConfigField("int", "WEAR_CODE", project.property("wearVersionCode") as String)   // версия часов внутри телефона
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // CI Auth+RTDB emulator seed (seed_auth_rtdb_emulator.mjs → GITHUB_ENV EMU_*)
+        mapOf(
+            "uidA" to "EMU_UID_A",
+            "emailA" to "EMU_EMAIL_A",
+            "passA" to "EMU_PASS_A",
+            "uidB" to "EMU_UID_B",
+            "emailB" to "EMU_EMAIL_B",
+            "passB" to "EMU_PASS_B",
+        ).forEach { (arg, env) ->
+            providers.environmentVariable(env).orNull?.let {
+                testInstrumentationRunnerArguments[arg] = it
+            }
+        }
     }
     signingConfigs {
         getByName("debug") {

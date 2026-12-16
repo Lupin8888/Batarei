@@ -20,6 +20,7 @@ __pycache__/
 .env
 tools/uploader_url.txt
 node_modules/
+tools/family-rules/emulator-users.json
 dashboard/hub/node_modules/
 dashboard/hub/package-lock.json
 package-lock.json

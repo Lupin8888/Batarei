@@ -19,6 +19,17 @@ Requires Java (emulator JVM). Android SDK is **not** required for this suite.
 2. `family_live_ab_test.mjs` — synthetic uidA publish → uidB listen; cross-checks
    `app/src/test/resources/ab-live-fixture.json` (Kotlin Store→Pick→Slots path)
 
+## Android Auth + RTDB (CI instrumentation)
+
+Host Auth (:9099) + Database (:9000) emulators, then:
+
+```bash
+node tools/family-rules/seed_auth_rtdb_emulator.mjs
+```
+
+Creates fixed `uidA`/`uidB` email users + members/peers. The AVD reaches the host via
+`10.0.2.2`. Instrumented test: `FamilyAuthRtdbInstrumentedTest` (not production).
+
 ## Admin membership change (atomic)
 
 When removing uid X, Admin SDK / Console multi-path update:

@@ -6,7 +6,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Bundle
-import android.os.ParcelFileDescriptor
 import android.util.Log
 import android.view.View
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -44,6 +43,10 @@ import javax.xml.transform.stream.StreamResult
  * Never call [Instrumentation.waitForIdleSync] after [AppWidgetHost.startListening]: widget
  * binder callbacks keep the main looper non-idle and the suite freezes at Tests 3/4 with
  * evidence already PASS.
+ *
+ * Never use UiAutomation.executeShellCommand here: on API 29 emulator it leaves the runner
+ * unable to mark the 4th test complete (3/4 + 124) even after real GATE PASS + durable copy.
+ * Evidence stays in app external files; host CI promotes/pulls it (uninstallAfterRun=false).
  *
  * One UI / physical launcher: NOT verified.
  */
@@ -364,59 +367,14 @@ class FamilyWidgetHostInstrumentedTest {
         File(artifactDir, "evidence.log").writeText(
             "PASS appWidgetId=$appWidgetId dig81=$dig81 dig22=$dig22 digOffline=$digOffline\n",
         )
-        publishArtifactsSurvivingUninstall()
-    }
-
-    private fun publishArtifactsSurvivingUninstall() {
-        // App uid cannot create /data/local/tmp/* on API 29; UiAutomation shell can.
-        // Safe with FamilyAndroidJUnitRunner (no waitForActivitiesToComplete) and no
-        // waitForIdleSync after startListening — hang was idle-wait, not this copy.
-        val dest = DURABLE_ARTIFACT_DIR
-        val src = artifactDir.absolutePath
-        uiShell("rm -rf $dest")
-        uiShell("mkdir -p $dest")
-        uiShell("cp -a $src/. $dest/")
-        uiShell("chmod -R a+rX $dest")
-        val listing = uiShell("ls -la $dest")
-        Log.i(TAG, "durable artifacts at $dest: $listing")
-        assertTrue(
-            "durable evidence.xml must exist at $dest",
-            uiShell("test -f $dest/evidence.xml && echo OK").contains("OK"),
-        )
+        assertTrue("evidence.xml must exist in app external files", out.isFile)
+        Log.i(TAG, "evidence written at ${out.absolutePath} (host CI promotes to $DURABLE_ARTIFACT_DIR)")
     }
 
     private fun grantBindPermissionOrFail() {
-        // Host CI already grantbinds before am instrument; soft in-test re-grant via
-        // UiAutomation shell (app ProcessBuilder cannot run appwidget grantbind).
-        val pkg = c.packageName
-        val cmds = listOf(
-            "appwidget grantbind --package $pkg --user 0",
-            "cmd appwidget grantbind --package $pkg --user 0",
-        )
-        var lastOut = ""
-        var ok = false
-        for (cmd in cmds) {
-            lastOut = uiShell(cmd)
-            Log.i(TAG, "grantbind cmd='$cmd' out='$lastOut'")
-            if (!lastOut.contains("Error", ignoreCase = true) &&
-                !lastOut.contains("Exception", ignoreCase = true) &&
-                !lastOut.contains("Unknown", ignoreCase = true)
-            ) {
-                ok = true
-                break
-            }
-        }
-        if (!ok) {
-            Log.e(TAG, "in-test grantbind soft-fail for $pkg: $lastOut (host grantbind may still hold)")
-        }
-    }
-
-    /** Shell with instrumentation privileges (needed for /data/local/tmp + grantbind). */
-    private fun uiShell(cmd: String): String {
-        val pfd = instr.uiAutomation.executeShellCommand(cmd)
-        return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
-            input.readBytes().toString(Charsets.UTF_8).trim()
-        }
+        // Host CI grantbinds before am instrument (hard-fail). Do NOT re-grant via
+        // UiAutomation here — executeShellCommand stalls suite completion on API 29.
+        Log.i(TAG, "grantbind: relying on host CI for ${c.packageName}")
     }
 
     private fun failGate(message: String): Nothing {
@@ -434,7 +392,6 @@ class FamilyWidgetHostInstrumentedTest {
             root.appendChild(m)
             TransformerFactory.newInstance().newTransformer()
                 .transform(DOMSource(doc), StreamResult(File(artifactDir, "evidence.xml")))
-            publishArtifactsSurvivingUninstall()
         } catch (_: Exception) {
         }
         fail(message)

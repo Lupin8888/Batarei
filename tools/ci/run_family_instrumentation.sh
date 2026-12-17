@@ -99,13 +99,21 @@ if [ "$TEST_STATUS" -eq 124 ]; then
   dump_hang_diagnostics "post-timeout"
 fi
 
+echo "== promote app-files evidence to durable via host adb (no in-test UiAutomation) =="
+# uninstallAfterRun=false keeps app external files; host shell can copy to /data/local/tmp.
+APP_WH="/storage/emulated/0/Android/data/$PKG/files/widget-host"
+adb shell "mkdir -p $DURABLE" 2>/dev/null || true
+adb shell "cp -a $APP_WH/. $DURABLE/" 2>/dev/null || true
+adb shell "chmod -R a+rX $DURABLE" 2>/dev/null || true
+adb shell "ls -la $DURABLE" 2>/dev/null || true
+
 echo "== pull durable widget-host evidence (this attempt only) =="
 adb pull "$DURABLE" "$ART/" 2>/dev/null || true
 adb pull /sdcard/Android/data/com.example.gauges/files/widget-host "$ART/app-files/" 2>/dev/null || true
 adb pull /storage/emulated/0/Android/data/com.example.gauges/files/widget-host "$ART/app-files/" 2>/dev/null || true
 echo "widget-host artifacts:"
 ls -laR "$ART" || true
-adb logcat -d -s FamilyWidgetHost:I FamilyWidgetHost:E | tee "$ART/family-widget-host-logcat.txt" | tail -n 80 || true
+adb logcat -d -s FamilyWidgetHost:I FamilyWidgetHost:E FamilyAndroidJUnitRunner:I | tee "$ART/family-widget-host-logcat.txt" | tail -n 80 || true
 
 EVID=""
 for cand in \

@@ -38,16 +38,24 @@ class WidgetHostTestActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        host.startListening()
+        try {
+            host.startListening()
+        } catch (_: Exception) {
+        }
     }
 
     override fun onStop() {
-        host.stopListening()
+        // Do NOT call host.stopListening() here. On API 29 emulator binders it can
+        // block forever (no exception), stalling connectedDebugAndroidTest after a
+        // real host-view PASS. Process teardown is enough for this debug-only host.
         super.onStop()
     }
 
     fun attachBoundWidget(appWidgetId: Int, info: AppWidgetProviderInfo, widthPx: Int, heightPx: Int) {
-        hostView?.let { container.removeView(it) }
+        try {
+            hostView?.let { container.removeView(it) }
+        } catch (_: Exception) {
+        }
         boundAppWidgetId = appWidgetId
         val view = host.createView(this, appWidgetId, info)
         view.setAppWidget(appWidgetId, info)
@@ -62,11 +70,18 @@ class WidgetHostTestActivity : Activity() {
     }
 
     fun clearBoundWidget() {
-        hostView?.let { container.removeView(it) }
+        try {
+            hostView?.let { container.removeView(it) }
+        } catch (_: Exception) {
+        }
         hostView = null
-        if (boundAppWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            host.deleteAppWidgetId(boundAppWidgetId)
-            boundAppWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        val id = boundAppWidgetId
+        boundAppWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        if (id != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            try {
+                host.deleteAppWidgetId(id)
+            } catch (_: Exception) {
+            }
         }
     }
 

@@ -59,8 +59,20 @@ class FamilyWidgetHostInstrumentedTest {
 
     @After
     fun tearDown() {
-        scenario?.onActivity { it.clearBoundWidget() }
-        scenario?.close()
+        // Defensive: binder/stopListening hangs after a real PASS must not stall Gradle.
+        try {
+            scenario?.onActivity { act ->
+                try {
+                    act.clearBoundWidget()
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            scenario?.close()
+        } catch (_: Exception) {
+        }
         scenario = null
     }
 

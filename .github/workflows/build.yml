@@ -39,13 +39,26 @@ jobs:
       - name: Self-test gradle_retry status capture
         run: bash tools/ci/test_gradle_retry.sh
       - name: Build phone and Wear APKs and run unit tests
-        run: ./gradlew --no-daemon :app:assembleRelease :app:testReleaseUnitTest :wear:testReleaseUnitTest :shared:testReleaseUnitTest
+        run: |
+          # shellcheck source=tools/ci/gradle_retry.sh
+          source tools/ci/gradle_retry.sh
+          # Bound each attempt; live tee; retry only Maven/network 429 (not assertion fails).
+          export GRADLE_ATTEMPT_TIMEOUT_SEC="${GRADLE_ATTEMPT_TIMEOUT_SEC:-1800}"
+          gradle_retry_transient ./gradlew --no-daemon \
+            :app:assembleRelease :app:testReleaseUnitTest :wear:testReleaseUnitTest :shared:testReleaseUnitTest
       - name: Family RTDB rules (Database emulator, draft only)
         run: |
           npm --prefix tools/family-rules install
           npx --yes firebase-tools@13 emulators:exec --only database "npm --prefix tools/family-rules test"
       - name: Family flow Robolectric (Store/Pick/restart/AB fixture)
-        run: ./gradlew --no-daemon :app:testReleaseUnitTest --tests com.example.gauges.FamilyCacheStoreTest --tests com.example.gauges.FamilyAccessMergeTest --tests com.example.gauges.FamilyAbWidgetPathTest
+        run: |
+          # shellcheck source=tools/ci/gradle_retry.sh
+          source tools/ci/gradle_retry.sh
+          export GRADLE_ATTEMPT_TIMEOUT_SEC="${GRADLE_ATTEMPT_TIMEOUT_SEC:-900}"
+          gradle_retry_transient ./gradlew --no-daemon :app:testReleaseUnitTest \
+            --tests com.example.gauges.FamilyCacheStoreTest \
+            --tests com.example.gauges.FamilyAccessMergeTest \
+            --tests com.example.gauges.FamilyAbWidgetPathTest
       - name: Test publishing with stubbed services
         run: |
           node tools/test_apps_scripts.mjs

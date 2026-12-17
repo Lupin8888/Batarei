@@ -9,6 +9,7 @@ source "$ROOT/tools/ci/gradle_retry.sh"
 
 export GRADLE_RETRY_MAX=3
 export GRADLE_RETRY_DELAY=0
+export GRADLE_RETRY_DELAY_CAP=1
 export GRADLE_ATTEMPT_TIMEOUT_SEC=0
 unset GRADLE_RETRY_PRE_HOOK
 

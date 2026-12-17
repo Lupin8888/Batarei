@@ -24,6 +24,9 @@ clear_attempt_evidence() {
 
 # Bound each Gradle attempt (default 20m). Live tee in gradle_retry_transient.
 export GRADLE_ATTEMPT_TIMEOUT_SEC="${GRADLE_ATTEMPT_TIMEOUT_SEC:-1200}"
+# Assemble often races Maven Central 429 under concurrent CI jobs — longer backoff.
+export GRADLE_RETRY_MAX="${GRADLE_RETRY_MAX:-6}"
+export GRADLE_RETRY_DELAY="${GRADLE_RETRY_DELAY:-20}"
 
 echo "== assemble + install debug APKs $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
 gradle_retry_transient ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest

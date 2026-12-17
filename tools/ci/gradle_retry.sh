@@ -55,8 +55,9 @@ _run_streaming() {
 # Optional GRADLE_RETRY_PRE_HOOK runs (eval) before each attempt (e.g. clear evidence).
 gradle_retry_transient() {
   local attempt=1
-  local max="${GRADLE_RETRY_MAX:-4}"
-  local delay="${GRADLE_RETRY_DELAY:-8}"
+  local max="${GRADLE_RETRY_MAX:-6}"
+  local delay="${GRADLE_RETRY_DELAY:-15}"
+  local delay_cap="${GRADLE_RETRY_DELAY_CAP:-120}"
   local log ec had_errexit=0
   [ -o errexit ] && had_errexit=1
   log=$(mktemp)
@@ -93,10 +94,15 @@ gradle_retry_transient() {
       sleep "$delay"
       attempt=$((attempt + 1))
       delay=$((delay * 2))
+      if [ "$delay" -gt "$delay_cap" ]; then delay="$delay_cap"; fi
       : >"$log"
       continue
     fi
-    echo "gradle failure exit=$ec (attempts=$attempt; not transient or retries exhausted)"
+    if [ "$transient" -eq 0 ]; then
+      echo "gradle failure exit=$ec (attempts=$attempt; transient Maven/network but retries exhausted)"
+    else
+      echo "gradle failure exit=$ec (attempts=$attempt; not transient)"
+    fi
     rm -f "$log"
     return "$ec"
   done

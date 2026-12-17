@@ -59,10 +59,24 @@ class FamilyWidgetHostInstrumentedTest {
 
     @After
     fun tearDown() {
-        // Do not touch AppWidgetHost / ActivityScenario here. On API 29 emulator,
-        // deleteAppWidgetId / scenario.close() can block forever after a real PASS
-        // (same class of binder hang as stopListening). Process+AVD teardown is enough.
+        val s = scenario
         scenario = null
+        if (s == null) return
+        // close() can block forever on API 29 AppWidget binders; abandon after 3s so
+        // connectedDebugAndroidTest can finish (evidence already written on PASS).
+        val closer = Thread({
+            try {
+                s.close()
+            } catch (_: Throwable) {
+            }
+        }, "widget-host-scenario-close")
+        closer.isDaemon = true
+        closer.start()
+        try {
+            closer.join(3_000)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
     }
 
     @Test

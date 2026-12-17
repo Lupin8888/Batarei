@@ -12,9 +12,21 @@
 # Returns 1 for test assertion failures and other non-retryable errors.
 is_transient_gradle_failure() {
   local log=$1
-  # Never retry real instrumentation / assertion failures.
+  # Never retry real host-view / instrumentation assertion failures.
   if grep -Eqi \
-    'There were failing tests|AssertionError|Tests on emulator.*failed|GATE FAIL|instrumentation.*failed|FAILED.*FamilyWidget' \
+    'GATE FAIL|Tests on emulator.*failed|instrumentation.*failed|FAILED.*FamilyWidget' \
+    "$log"; then
+    return 1
+  fi
+  # Robolectric downloads often fail as AssertionError@MavenArtifactFetcher + "failing tests".
+  # Treat that network flake as transient (PR sibling build already green on same SHA).
+  if grep -Eqi 'MavenArtifactFetcher' "$log" && \
+    grep -Eqi 'IOException|Could not download|Connection|UnknownHost|SocketTimeout|status code 429|Too Many Requests' "$log"; then
+    return 0
+  fi
+  # Other real unit-test assertion failures are not transient.
+  if grep -Eqi \
+    'There were failing tests|AssertionError' \
     "$log"; then
     return 1
   fi

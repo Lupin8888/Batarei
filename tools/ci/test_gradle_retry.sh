@@ -129,4 +129,31 @@ if [ "$assert_calls" -ne 1 ]; then
 fi
 echo "OK: assertion failure not retried (calls=$assert_calls, exit=$assert_ec)"
 
+echo "== self-test: MavenArtifactFetcher IOException IS retried =="
+mav_calls=0
+maven_fetch_flake() {
+  mav_calls=$((mav_calls + 1))
+  if [ "$mav_calls" -eq 1 ]; then
+    echo "There were failing tests. See the report."
+    echo "java.lang.AssertionError at MavenArtifactFetcher.java:129"
+    echo "Caused by: java.io.IOException: Could not download"
+    return 1
+  fi
+  echo "BUILD SUCCESSFUL"
+  return 0
+}
+set +e
+gradle_retry_transient maven_fetch_flake
+mav_ec=$?
+set -e
+if [ "$mav_ec" -ne 0 ]; then
+  echo "FAIL: MavenArtifactFetcher flake expected retry→0, got $mav_ec"
+  exit 1
+fi
+if [ "$mav_calls" -ne 2 ]; then
+  echo "FAIL: expected 2 calls for MavenArtifactFetcher flake, got $mav_calls"
+  exit 1
+fi
+echo "OK: MavenArtifactFetcher flake retried (calls=$mav_calls, exit=$mav_ec)"
+
 echo "ALL gradle_retry self-tests PASS"

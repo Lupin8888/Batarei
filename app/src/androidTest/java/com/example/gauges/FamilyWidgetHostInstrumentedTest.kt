@@ -59,20 +59,9 @@ class FamilyWidgetHostInstrumentedTest {
 
     @After
     fun tearDown() {
-        // Defensive: binder/stopListening hangs after a real PASS must not stall Gradle.
-        try {
-            scenario?.onActivity { act ->
-                try {
-                    act.clearBoundWidget()
-                } catch (_: Exception) {
-                }
-            }
-        } catch (_: Exception) {
-        }
-        try {
-            scenario?.close()
-        } catch (_: Exception) {
-        }
+        // Do not touch AppWidgetHost / ActivityScenario here. On API 29 emulator,
+        // deleteAppWidgetId / scenario.close() can block forever after a real PASS
+        // (same class of binder hang as stopListening). Process+AVD teardown is enough.
         scenario = null
     }
 

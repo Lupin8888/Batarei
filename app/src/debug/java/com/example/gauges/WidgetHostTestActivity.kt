@@ -70,19 +70,13 @@ class WidgetHostTestActivity : Activity() {
     }
 
     fun clearBoundWidget() {
+        // View detach only — never deleteAppWidgetId here (API 29 emulator binder hang).
         try {
             hostView?.let { container.removeView(it) }
         } catch (_: Exception) {
         }
         hostView = null
-        val id = boundAppWidgetId
         boundAppWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
-        if (id != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            try {
-                host.deleteAppWidgetId(id)
-            } catch (_: Exception) {
-            }
-        }
     }
 
     companion object {

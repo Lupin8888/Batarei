@@ -35,7 +35,7 @@ android {
         buildConfigField("String", "WEB_CLIENT_ID", fbq("webClientId"))   // вход через Google (веб-клиент OAuth проекта)
         buildConfigField("String", "SHEET_ID", fbq("sheetId"))   // Google Таблица Ника «Батареи · аналитика» (0.41)
         buildConfigField("int", "WEAR_CODE", project.property("wearVersionCode") as String)   // версия часов внутри телефона
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "com.example.gauges.FamilyAndroidJUnitRunner"
         // CI Auth+RTDB emulator seed (seed_auth_rtdb_emulator.mjs → GITHUB_ENV EMU_*)
         mapOf(
             "uidA" to "EMU_UID_A",

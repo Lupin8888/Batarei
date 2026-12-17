@@ -45,9 +45,9 @@ class WidgetHostTestActivity : Activity() {
     }
 
     override fun onStop() {
-        // Do NOT call host.stopListening() here. On API 29 emulator binders it can
-        // block forever (no exception), stalling connectedDebugAndroidTest after a
-        // real host-view PASS. Process teardown is enough for this debug-only host.
+        // stopListening is attempted from the instrumented tearDown on a timed daemon
+        // thread — never from here. On API 29 emulator binders it can block forever
+        // (no exception) and stall connectedDebugAndroidTest after a real host PASS.
         super.onStop()
     }
 

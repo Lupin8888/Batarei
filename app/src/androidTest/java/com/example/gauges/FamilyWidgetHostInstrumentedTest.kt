@@ -6,7 +6,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Bundle
-import android.os.ParcelFileDescriptor
 import android.util.Log
 import android.view.View
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -41,6 +40,10 @@ import javax.xml.transform.stream.StreamResult
  * because scenario.close() / AppWidgetHost binders can stall the instrumentation runner
  * forever on API 29 after a real PASS (suite stuck at Tests 3/4).
  *
+ * Never call [Instrumentation.waitForIdleSync] after [AppWidgetHost.startListening]: widget
+ * binder callbacks keep the main looper non-idle and the suite freezes at Tests 3/4 with
+ * evidence already PASS.
+ *
  * One UI / physical launcher: NOT verified.
  */
 @RunWith(AndroidJUnit4::class)
@@ -64,6 +67,21 @@ class FamilyWidgetHostInstrumentedTest {
         val activity = hostActivity
         hostActivity = null
         if (activity == null) return
+        // stopListening can block forever on API 29 emulator binders — never join without a
+        // short timeout, and never waitForIdleSync after startListening.
+        val stopper = Thread({
+            try {
+                activity.host.stopListening()
+            } catch (_: Throwable) {
+            }
+        }, "widget-host-stopListening").apply {
+            isDaemon = true
+            start()
+        }
+        try {
+            stopper.join(1_500)
+        } catch (_: InterruptedException) {
+        }
         try {
             instr.runOnMainSync {
                 try {
@@ -75,7 +93,6 @@ class FamilyWidgetHostInstrumentedTest {
                 } catch (_: Exception) {
                 }
             }
-            instr.waitForIdleSync()
         } catch (t: Throwable) {
             Log.e(TAG, "tearDown finish ignored: ${t.javaClass.simpleName}: ${t.message}")
         }
@@ -115,6 +132,10 @@ class FamilyWidgetHostInstrumentedTest {
         val widthPx = (180 * dens).toInt().coerceAtLeast(220)
         val heightPx = (110 * dens).toInt().coerceAtLeast(140)
 
+        // Host CI grantbinds before am instrument; soft in-test re-grant off the main thread
+        // (never UiAutomation — disconnect stalls runner finish).
+        grantBindPermissionOrFail()
+
         val intent = Intent(c, WidgetHostTestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         hostActivity = instr.startActivitySync(intent) as WidgetHostTestActivity
         val activity = hostActivity!!
@@ -126,7 +147,6 @@ class FamilyWidgetHostInstrumentedTest {
         var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
         var bindError: String? = null
         instr.runOnMainSync {
-            grantBindPermissionOrFail()
             appWidgetId = activity.host.allocateAppWidgetId()
             val bound = try {
                 AppWidgetManager.getInstance(activity).bindAppWidgetIdIfAllowed(appWidgetId, provider)
@@ -347,21 +367,28 @@ class FamilyWidgetHostInstrumentedTest {
     }
 
     private fun publishArtifactsSurvivingUninstall() {
-        val dest = DURABLE_ARTIFACT_DIR
-        shell("rm -rf $dest")
-        shell("mkdir -p $dest")
-        val src = artifactDir.absolutePath
-        shell("cp -a $src/. $dest/")
-        shell("chmod -R a+rX $dest")
-        val listing = shell("ls -la $dest")
-        Log.i(TAG, "durable artifacts at $dest: $listing")
-        assertTrue(
-            "durable evidence.xml must exist at $dest",
-            shell("test -f $dest/evidence.xml && echo OK").contains("OK"),
-        )
+        // Prefer Java I/O into /data/local/tmp (writable on emulator) — avoids UiAutomation
+        // executeShellCommand, which can leave the runner unable to finish cleanly.
+        val dest = File(DURABLE_ARTIFACT_DIR)
+        try {
+            if (dest.exists()) dest.deleteRecursively()
+            dest.mkdirs()
+            artifactDir.copyRecursively(dest, overwrite = true)
+            dest.walkTopDown().forEach { it.setReadable(true, false) }
+        } catch (e: Exception) {
+            Log.e(TAG, "Java durable copy failed: ${e.message}; falling back to process shell")
+            processShell("rm -rf $DURABLE_ARTIFACT_DIR")
+            processShell("mkdir -p $DURABLE_ARTIFACT_DIR")
+            processShell("cp -a ${artifactDir.absolutePath}/. $DURABLE_ARTIFACT_DIR/")
+            processShell("chmod -R a+rX $DURABLE_ARTIFACT_DIR")
+        }
+        val evid = File(dest, "evidence.xml")
+        Log.i(TAG, "durable artifacts at ${dest.absolutePath}: ${dest.list()?.joinToString()}")
+        assertTrue("durable evidence.xml must exist at $DURABLE_ARTIFACT_DIR", evid.isFile)
     }
 
     private fun grantBindPermissionOrFail() {
+        // Host CI already grantbinds before am instrument; in-test re-grant without UiAutomation.
         val pkg = c.packageName
         val cmds = listOf(
             "appwidget grantbind --package $pkg --user 0",
@@ -370,7 +397,7 @@ class FamilyWidgetHostInstrumentedTest {
         var lastOut = ""
         var ok = false
         for (cmd in cmds) {
-            lastOut = shell(cmd)
+            lastOut = processShell(cmd)
             Log.i(TAG, "grantbind cmd='$cmd' out='$lastOut'")
             if (!lastOut.contains("Error", ignoreCase = true) &&
                 !lastOut.contains("Exception", ignoreCase = true) &&
@@ -381,14 +408,20 @@ class FamilyWidgetHostInstrumentedTest {
             }
         }
         if (!ok) {
-            failGate("post-install grantbind failed for $pkg: $lastOut")
+            // Soft: host-side grantbind may already be enough; bind itself is the hard gate.
+            Log.e(TAG, "in-test grantbind soft-fail for $pkg: $lastOut (host grantbind may still hold)")
         }
     }
 
-    private fun shell(cmd: String): String {
-        val pfd = instr.uiAutomation.executeShellCommand(cmd)
-        return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
-            input.readBytes().toString(Charsets.UTF_8).trim()
+    /** Device shell via ProcessBuilder — not UiAutomation (avoids runner disconnect hangs). */
+    private fun processShell(cmd: String): String {
+        return try {
+            val p = ProcessBuilder("sh", "-c", cmd).redirectErrorStream(true).start()
+            val out = p.inputStream.readBytes().toString(Charsets.UTF_8).trim()
+            p.waitFor()
+            out
+        } catch (e: Exception) {
+            "Exception: ${e.message}"
         }
     }
 

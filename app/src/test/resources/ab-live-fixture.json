@@ -1,0 +1,50 @@
+{
+  "viewerUid": "uidB",
+  "peers": ["uidA", "uidB"],
+  "own": [
+    { "name": "Phone B", "kind": "phone", "pct": 60, "owner": "katya", "sourceName": "phone_b" }
+  ],
+  "live": {
+    "uidA": {
+      "phone_a": {
+        "name": "phone_a",
+        "kind": "phone",
+        "pct": 81,
+        "ts": 1700000000000,
+        "charging": false,
+        "form": "",
+        "owner": "nick",
+        "ownerUid": "uidA",
+        "deviceKey": "phone_a"
+      },
+      "watch_a": {
+        "name": "watch_a",
+        "kind": "watch",
+        "pct": 55,
+        "ts": 1700000000000,
+        "charging": false,
+        "form": "",
+        "owner": "nick",
+        "ownerUid": "uidA",
+        "deviceKey": "watch_a"
+      },
+      "bt_a": {
+        "name": "bt_a",
+        "kind": "bt",
+        "pct": 22,
+        "ts": 1700000000000,
+        "charging": false,
+        "form": "",
+        "owner": "nick",
+        "ownerUid": "uidA",
+        "deviceKey": "bt_a"
+      }
+    }
+  },
+  "expectedPickKeys": [
+    "phone|phone_b",
+    "phone|f/uidA/phone_a",
+    "watch|f/uidA/watch_a",
+    "bt|f/uidA/bt_a"
+  ]
+}

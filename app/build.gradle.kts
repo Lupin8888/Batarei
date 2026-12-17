@@ -35,6 +35,20 @@ android {
         buildConfigField("String", "WEB_CLIENT_ID", fbq("webClientId"))   // вход через Google (веб-клиент OAuth проекта)
         buildConfigField("String", "SHEET_ID", fbq("sheetId"))   // Google Таблица Ника «Батареи · аналитика» (0.41)
         buildConfigField("int", "WEAR_CODE", project.property("wearVersionCode") as String)   // версия часов внутри телефона
+        testInstrumentationRunner = "com.example.gauges.FamilyAndroidJUnitRunner"
+        // CI Auth+RTDB emulator seed (seed_auth_rtdb_emulator.mjs → GITHUB_ENV EMU_*)
+        mapOf(
+            "uidA" to "EMU_UID_A",
+            "emailA" to "EMU_EMAIL_A",
+            "passA" to "EMU_PASS_A",
+            "uidB" to "EMU_UID_B",
+            "emailB" to "EMU_EMAIL_B",
+            "passB" to "EMU_PASS_B",
+        ).forEach { (arg, env) ->
+            providers.environmentVariable(env).orNull?.let {
+                testInstrumentationRunnerArguments[arg] = it
+            }
+        }
     }
     signingConfigs {
         getByName("debug") {
@@ -57,9 +71,27 @@ android {
     buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // Robolectric SDK jars: same Google Maven Central mirror as settings.gradle.kts
+            it.systemProperty(
+                "robolectric.dependency.repo.url",
+                "https://maven-central.storage-download.googleapis.com/maven2/",
+            )
+            it.systemProperty("robolectric.dependency.repo.id", "google-maven-central")
+        }
+    }
 }
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.13")
+    testImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:rules:1.6.1")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    // coroutines come via :shared / app; no extra androidTest dep (avoids cold Maven 429)
     implementation(project(":shared"))
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-database")

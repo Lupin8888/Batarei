@@ -2,7 +2,8 @@
 # CI: install APKs → grantbind (hard-fail) → connectedDebugAndroidTest → pull evidence.
 # Invoked as a single script line by android-emulator-runner (per-line sh -c breaks if/fi).
 # grantbind MUST run after the package is installed; pre-install grantbind is a no-op.
-# Evidence is copied by the test to /data/local/tmp (survives post-test uninstall).
+# Host pre-creates /data/local/tmp/batarei-widget-host (0777); test Java-copies evidence
+# there (no UiAutomation). Survives AGP uninstall after connectedDebugAndroidTest.
 # Incomplete suites (timeout 124) never become success even if host evidence.xml says PASS.
 set -euo pipefail
 
@@ -19,7 +20,10 @@ DURABLE=/data/local/tmp/batarei-widget-host
 
 clear_attempt_evidence() {
   # Per-attempt wipe so a prior PASS cannot mask a later FAIL.
+  # Recreate DURABLE as 0777 so the app can Java-copy evidence without UiAutomation
+  # (survives AGP uninstall after connectedDebugAndroidTest).
   adb shell rm -rf "$DURABLE" 2>/dev/null || true
+  adb shell "mkdir -p $DURABLE && chmod 0777 $DURABLE" 2>/dev/null || true
   rm -rf "${ART:?}/batarei-widget-host" "${ART:?}/app-files" 2>/dev/null || true
   rm -f "${ART:?}/evidence.xml" 2>/dev/null || true
   mkdir -p "$ART"
@@ -99,12 +103,7 @@ if [ "$TEST_STATUS" -eq 124 ]; then
   dump_hang_diagnostics "post-timeout"
 fi
 
-echo "== promote app-files evidence to durable via host adb (no in-test UiAutomation) =="
-# uninstallAfterRun=false keeps app external files; host shell can copy to /data/local/tmp.
-APP_WH="/storage/emulated/0/Android/data/$PKG/files/widget-host"
-adb shell "mkdir -p $DURABLE" 2>/dev/null || true
-adb shell "cp -a $APP_WH/. $DURABLE/" 2>/dev/null || true
-adb shell "chmod -R a+rX $DURABLE" 2>/dev/null || true
+echo "== durable dir after connected (test Java-copies into host 0777 dir) =="
 adb shell "ls -la $DURABLE" 2>/dev/null || true
 
 echo "== pull durable widget-host evidence (this attempt only) =="

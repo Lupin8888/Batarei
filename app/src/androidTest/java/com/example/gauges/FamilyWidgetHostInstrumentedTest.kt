@@ -46,7 +46,8 @@ import javax.xml.transform.stream.StreamResult
  *
  * Never use UiAutomation.executeShellCommand here: on API 29 emulator it leaves the runner
  * unable to mark the 4th test complete (3/4 + 124) even after real GATE PASS + durable copy.
- * Evidence stays in app external files; host CI promotes/pulls it (uninstallAfterRun=false).
+ * Host CI pre-creates `/data/local/tmp/batarei-widget-host` as 0777; this test Java-copies
+ * evidence there (survives AGP uninstall after connected). No UiAutomation.
  *
  * One UI / physical launcher: NOT verified.
  */
@@ -368,7 +369,27 @@ class FamilyWidgetHostInstrumentedTest {
             "PASS appWidgetId=$appWidgetId dig81=$dig81 dig22=$dig22 digOffline=$digOffline\n",
         )
         assertTrue("evidence.xml must exist in app external files", out.isFile)
-        Log.i(TAG, "evidence written at ${out.absolutePath} (host CI promotes to $DURABLE_ARTIFACT_DIR)")
+        publishArtifactsSurvivingUninstall()
+        Log.i(TAG, "GATE PASS evidence at ${out.absolutePath} and $DURABLE_ARTIFACT_DIR")
+    }
+
+    /**
+     * Copy artifacts into host-prepared world-writable [DURABLE_ARTIFACT_DIR].
+     * Must not use UiAutomation. Host CI: `mkdir -p && chmod 0777` before tests.
+     */
+    private fun publishArtifactsSurvivingUninstall() {
+        val dest = File(DURABLE_ARTIFACT_DIR)
+        assertTrue(
+            "host must pre-create world-writable $DURABLE_ARTIFACT_DIR (mkdir+chmod 0777)",
+            dest.isDirectory && dest.canWrite(),
+        )
+        for (f in artifactDir.listFiles().orEmpty()) {
+            if (!f.isFile) continue
+            f.copyTo(File(dest, f.name), overwrite = true)
+        }
+        val evid = File(dest, "evidence.xml")
+        assertTrue("durable evidence.xml must exist at $DURABLE_ARTIFACT_DIR", evid.isFile)
+        Log.i(TAG, "durable artifacts at ${dest.absolutePath}: ${dest.list()?.joinToString()}")
     }
 
     private fun grantBindPermissionOrFail() {
@@ -392,6 +413,12 @@ class FamilyWidgetHostInstrumentedTest {
             root.appendChild(m)
             TransformerFactory.newInstance().newTransformer()
                 .transform(DOMSource(doc), StreamResult(File(artifactDir, "evidence.xml")))
+            val dest = File(DURABLE_ARTIFACT_DIR)
+            if (dest.isDirectory) {
+                for (f in artifactDir.listFiles().orEmpty()) {
+                    if (f.isFile) f.copyTo(File(dest, f.name), overwrite = true)
+                }
+            }
         } catch (_: Exception) {
         }
         fail(message)

@@ -53,12 +53,13 @@ _run_streaming() {
     # External binary: timeout + process-substitution tee (preserve cmd status).
     timeout --foreground -k 30s "${timeout_s}s" "$@" > >(tee "$log") 2>&1
     ec=$?
-    # Allow tee to finish writing the log.
-    wait 2>/dev/null || true
+    # Flush tee only — bare `wait` would also wait for unrelated jobs (e.g. the
+    # pre-timeout dump sleeper in run_family_instrumentation.sh) and stall ~19m.
+    sleep 1
   else
     "$@" > >(tee "$log") 2>&1
     ec=$?
-    wait 2>/dev/null || true
+    sleep 1
   fi
   return "$ec"
 }

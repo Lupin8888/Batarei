@@ -38,6 +38,8 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Self-test gradle_retry status capture
         run: bash tools/ci/test_gradle_retry.sh
+      - name: Self-test evidence gate (124+PASS stays FAIL)
+        run: bash tools/ci/test_evidence_gate.sh
       - name: Build phone and Wear APKs and run unit tests
         run: |
           # shellcheck source=tools/ci/gradle_retry.sh
@@ -112,6 +114,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Self-test gradle_retry status capture
         run: bash tools/ci/test_gradle_retry.sh
+      - name: Self-test evidence gate (124+PASS stays FAIL)
+        run: bash tools/ci/test_evidence_gate.sh
       - name: Start Firebase Auth+Database emulators and seed uidA/uidB
         run: |
           npm --prefix tools/family-rules install

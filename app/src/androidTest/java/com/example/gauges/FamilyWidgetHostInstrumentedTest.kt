@@ -2,13 +2,13 @@ package com.example.gauges
 
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import android.view.View
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.gauges.shared.CircleSlots
@@ -37,7 +37,10 @@ import javax.xml.transform.stream.StreamResult
  * Placed-widget gate on emulator: real [AppWidgetHost] bind + visible [AppWidgetHostView],
  * Glance update, and frame evidence captured from the host view (not ArcRenderer alone).
  *
- * Fails hard if bind / host view / frame change cannot be proved.
+ * Uses [Instrumentation.startActivitySync] + [Activity.finish] — not ActivityScenario —
+ * because scenario.close() / AppWidgetHost binders can stall the instrumentation runner
+ * forever on API 29 after a real PASS (suite stuck at Tests 3/4).
+ *
  * One UI / physical launcher: NOT verified.
  */
 @RunWith(AndroidJUnit4::class)
@@ -46,36 +49,35 @@ class FamilyWidgetHostInstrumentedTest {
     private val c get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val instr get() = InstrumentationRegistry.getInstrumentation()
     private lateinit var artifactDir: File
-    private var scenario: ActivityScenario<WidgetHostTestActivity>? = null
+    private var hostActivity: WidgetHostTestActivity? = null
 
     @Before
     fun clear() {
         Cfg.p(c).edit().clear().apply()
         artifactDir = File(c.getExternalFilesDir(null), "widget-host").apply { mkdirs() }
         artifactDir.listFiles()?.forEach { it.delete() }
-        // Grant after APK install (CI also grantbinds post-install; connected* may reinstall).
         grantBindPermissionOrFail()
     }
 
     @After
     fun tearDown() {
-        val s = scenario
-        scenario = null
-        if (s == null) return
-        // close() can block forever on API 29 AppWidget binders; abandon after 3s so
-        // connectedDebugAndroidTest can finish (evidence already written on PASS).
-        val closer = Thread({
-            try {
-                s.close()
-            } catch (_: Throwable) {
-            }
-        }, "widget-host-scenario-close")
-        closer.isDaemon = true
-        closer.start()
+        val activity = hostActivity
+        hostActivity = null
+        if (activity == null) return
         try {
-            closer.join(3_000)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+            instr.runOnMainSync {
+                try {
+                    activity.clearBoundWidget()
+                } catch (_: Exception) {
+                }
+                try {
+                    activity.finish()
+                } catch (_: Exception) {
+                }
+            }
+            instr.waitForIdleSync()
+        } catch (t: Throwable) {
+            Log.e(TAG, "tearDown finish ignored: ${t.javaClass.simpleName}: ${t.message}")
         }
     }
 
@@ -113,29 +115,38 @@ class FamilyWidgetHostInstrumentedTest {
         val widthPx = (180 * dens).toInt().coerceAtLeast(220)
         val heightPx = (110 * dens).toInt().coerceAtLeast(140)
 
-        scenario = ActivityScenario.launch(WidgetHostTestActivity::class.java)
+        val intent = Intent(c, WidgetHostTestActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        hostActivity = instr.startActivitySync(intent) as WidgetHostTestActivity
+        val activity = hostActivity!!
         val am = AppWidgetManager.getInstance(c)
         val provider = ComponentName(c, ArcReceiver2x1::class.java)
         val info = am.installedProviders.firstOrNull { it.provider == provider }
             ?: failGate("ArcReceiver2x1 provider not installed")
 
         var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
-        scenario!!.onActivity { activity ->
-            // Re-grant on the UI thread right before bind (survives connected* reinstall).
+        var bindError: String? = null
+        instr.runOnMainSync {
             grantBindPermissionOrFail()
             appWidgetId = activity.host.allocateAppWidgetId()
             val bound = try {
                 AppWidgetManager.getInstance(activity).bindAppWidgetIdIfAllowed(appWidgetId, provider)
             } catch (e: Exception) {
-                activity.host.deleteAppWidgetId(appWidgetId)
-                failGate("bindAppWidgetIdIfAllowed threw ${e.javaClass.simpleName}: ${e.message}")
+                try {
+                    activity.host.deleteAppWidgetId(appWidgetId)
+                } catch (_: Exception) {
+                }
+                bindError = "bindAppWidgetIdIfAllowed threw ${e.javaClass.simpleName}: ${e.message}"
+                return@runOnMainSync
             }
             if (!bound) {
-                activity.host.deleteAppWidgetId(appWidgetId)
-                failGate(
+                try {
+                    activity.host.deleteAppWidgetId(appWidgetId)
+                } catch (_: Exception) {
+                }
+                bindError =
                     "bindAppWidgetIdIfAllowed returned false for $provider after post-install grantbind. " +
-                        "Placed-widget gate cannot be proved on this emulator.",
-                )
+                        "Placed-widget gate cannot be proved on this emulator."
+                return@runOnMainSync
             }
             val opts = Bundle().apply {
                 putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 180)
@@ -146,6 +157,7 @@ class FamilyWidgetHostInstrumentedTest {
             am.updateAppWidgetOptions(appWidgetId, opts)
             activity.attachBoundWidget(appWidgetId, info, widthPx, heightPx)
         }
+        bindError?.let { failGate(it) }
         assertTrue("allocated bound id required", appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID)
         assertTrue(
             "manager must list bound id",
@@ -153,7 +165,6 @@ class FamilyWidgetHostInstrumentedTest {
         )
         Log.i(TAG, "BOUND ok appWidgetId=$appWidgetId")
 
-        // Selection / slots for the REAL bound id (not a fake 4242).
         Slots.set(c, appWidgetId, 0, CircleSlots.key(foreignPhone))
         PhoneCirclePrefs.save(
             c,
@@ -173,7 +184,6 @@ class FamilyWidgetHostInstrumentedTest {
         val dig81 = digest(frame81)
         savePng(frame81, "frame-initial-81.png")
 
-        // Change foreign phone charge+temp; BT row still in Store; selection pin retained.
         val updated = Store.load(c).map {
             if (it.stableName == foreignPhone.stableName) it.copy(pct = 22, temp = 41.0) else it
         }
@@ -235,12 +245,11 @@ class FamilyWidgetHostInstrumentedTest {
         val deadline = System.currentTimeMillis() + 20_000
         while (System.currentTimeMillis() < deadline) {
             var ready = false
-            scenario!!.onActivity { activity ->
-                val v = activity.hostView
+            instr.runOnMainSync {
+                val v = hostActivity?.hostView
                 ready = v != null && v.width >= widthPx / 2 && v.height >= heightPx / 2
             }
             if (ready) {
-                // Give Glance a moment to push RemoteViews after updateCircleWidget.
                 Thread.sleep(750)
                 return
             }
@@ -259,7 +268,12 @@ class FamilyWidgetHostInstrumentedTest {
         var last = previousDigest
         while (System.currentTimeMillis() < deadline) {
             Thread.sleep(500)
-            waitForHostViewReady(widthPx, heightPx)
+            var sized = false
+            instr.runOnMainSync {
+                val v = hostActivity?.hostView
+                sized = v != null && v.width >= widthPx / 2 && v.height >= heightPx / 2
+            }
+            if (!sized) continue
             val bmp = captureHostFrame("poll-$label")
             last = digest(bmp)
             if (last != previousDigest && !bmpSameAsEmpty(bmp)) return
@@ -269,13 +283,17 @@ class FamilyWidgetHostInstrumentedTest {
 
     private fun captureHostFrame(label: String): Bitmap {
         var bmp: Bitmap? = null
-        scenario!!.onActivity { activity ->
-            val v = activity.hostView
-                ?: failGate("hostView null while capturing $label")
-            if (v.width <= 0 || v.height <= 0) {
-                failGate("hostView has zero size while capturing $label")
+        var captureError: String? = null
+        instr.runOnMainSync {
+            val v = hostActivity?.hostView
+            if (v == null) {
+                captureError = "hostView null while capturing $label"
+                return@runOnMainSync
             }
-            // Force a draw of the attached RemoteViews hierarchy.
+            if (v.width <= 0 || v.height <= 0) {
+                captureError = "hostView has zero size while capturing $label"
+                return@runOnMainSync
+            }
             v.measure(
                 View.MeasureSpec.makeMeasureSpec(v.width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(v.height, View.MeasureSpec.EXACTLY),
@@ -286,6 +304,7 @@ class FamilyWidgetHostInstrumentedTest {
             v.draw(canvas)
             bmp = out
         }
+        captureError?.let { failGate(it) }
         return bmp ?: failGate("captureHostFrame produced null for $label")
     }
 
@@ -327,10 +346,6 @@ class FamilyWidgetHostInstrumentedTest {
         publishArtifactsSurvivingUninstall()
     }
 
-    /**
-     * connectedDebugAndroidTest uninstalls the app after the run, wiping
-     * Android/data/.../files. Copy evidence to /data/local/tmp for adb pull.
-     */
     private fun publishArtifactsSurvivingUninstall() {
         val dest = DURABLE_ARTIFACT_DIR
         shell("rm -rf $dest")
@@ -346,7 +361,6 @@ class FamilyWidgetHostInstrumentedTest {
         )
     }
 
-    /** Shell grantbind via UiAutomation; must run while [c.packageName] is installed. */
     private fun grantBindPermissionOrFail() {
         val pkg = c.packageName
         val cmds = listOf(
@@ -358,7 +372,6 @@ class FamilyWidgetHostInstrumentedTest {
         for (cmd in cmds) {
             lastOut = shell(cmd)
             Log.i(TAG, "grantbind cmd='$cmd' out='$lastOut'")
-            // Command returns empty on success on API 29; non-empty often means error text.
             if (!lastOut.contains("Error", ignoreCase = true) &&
                 !lastOut.contains("Exception", ignoreCase = true) &&
                 !lastOut.contains("Unknown", ignoreCase = true)

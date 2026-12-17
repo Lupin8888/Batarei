@@ -156,4 +156,31 @@ if [ "$mav_calls" -ne 2 ]; then
 fi
 echo "OK: MavenArtifactFetcher flake retried (calls=$mav_calls, exit=$mav_ec)"
 
+echo "== self-test: MavenArtifactFetcher FileNotFoundException IS retried =="
+fnf_calls=0
+maven_fnf_flake() {
+  fnf_calls=$((fnf_calls + 1))
+  if [ "$fnf_calls" -eq 1 ]; then
+    echo "There were failing tests. See the report."
+    echo "java.lang.AssertionError at MavenArtifactFetcher.java:129"
+    echo "Caused by: java.io.FileNotFoundException at HttpURLConnection.java:2055"
+    return 1
+  fi
+  echo "BUILD SUCCESSFUL"
+  return 0
+}
+set +e
+gradle_retry_transient maven_fnf_flake
+fnf_ec=$?
+set -e
+if [ "$fnf_ec" -ne 0 ]; then
+  echo "FAIL: MavenArtifactFetcher FileNotFound expected retry→0, got $fnf_ec"
+  exit 1
+fi
+if [ "$fnf_calls" -ne 2 ]; then
+  echo "FAIL: expected 2 calls for FileNotFound flake, got $fnf_calls"
+  exit 1
+fi
+echo "OK: MavenArtifactFetcher FileNotFound flake retried (calls=$fnf_calls, exit=$fnf_ec)"
+
 echo "ALL gradle_retry self-tests PASS"

@@ -20,8 +20,9 @@ is_transient_gradle_failure() {
   fi
   # Robolectric downloads often fail as AssertionError@MavenArtifactFetcher + "failing tests".
   # Treat that network flake as transient (PR sibling build already green on same SHA).
+  # FileNotFoundException is the common Robolectric Maven mirror miss (not an assertion).
   if grep -Eqi 'MavenArtifactFetcher' "$log" && \
-    grep -Eqi 'IOException|Could not download|Connection|UnknownHost|SocketTimeout|status code 429|Too Many Requests' "$log"; then
+    grep -Eqi 'IOException|FileNotFoundException|Could not download|Connection|UnknownHost|SocketTimeout|status code 429|Too Many Requests' "$log"; then
     return 0
   fi
   # Other real unit-test assertion failures are not transient.

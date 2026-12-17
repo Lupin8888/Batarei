@@ -88,6 +88,9 @@ gradle_retry_transient ./gradlew --no-daemon :app:connectedDebugAndroidTest \
 TEST_STATUS=$?
 set -e
 unset GRADLE_RETRY_PRE_HOOK
+# Stop pre-timeout sleeper promptly — a bare kill on the subshell leaves `sleep`
+# running and `wait` blocks ~DUMP_WAIT (~19m) after every quick finish/fail.
+pkill -P "$DUMP_PID" 2>/dev/null || true
 kill "$DUMP_PID" 2>/dev/null || true
 wait "$DUMP_PID" 2>/dev/null || true
 echo "== connected finished exit=$TEST_STATUS $(date -u +%Y-%m-%dT%H:%M:%SZ) =="

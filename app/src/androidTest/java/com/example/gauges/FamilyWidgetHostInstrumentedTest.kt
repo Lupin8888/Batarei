@@ -374,22 +374,34 @@ class FamilyWidgetHostInstrumentedTest {
     }
 
     /**
-     * Copy artifacts into host-prepared world-writable [DURABLE_ARTIFACT_DIR].
-     * Must not use UiAutomation. Host CI: `mkdir -p && chmod 0777` before tests.
+     * Best-effort Java copy into host-prepared [DURABLE_ARTIFACT_DIR] (0777).
+     * Do not use File.canWrite() — it returns false for /data/local/tmp from the app
+     * sandbox even when 0777. Do not use UiAutomation. Host CI also watches app-files.
      */
     private fun publishArtifactsSurvivingUninstall() {
         val dest = File(DURABLE_ARTIFACT_DIR)
-        assertTrue(
-            "host must pre-create world-writable $DURABLE_ARTIFACT_DIR (mkdir+chmod 0777)",
-            dest.isDirectory && dest.canWrite(),
-        )
-        for (f in artifactDir.listFiles().orEmpty()) {
-            if (!f.isFile) continue
-            f.copyTo(File(dest, f.name), overwrite = true)
+        if (!dest.isDirectory) {
+            Log.e(TAG, "durable dir missing (host mkdir+chmod 0777): $DURABLE_ARTIFACT_DIR")
+            return
         }
-        val evid = File(dest, "evidence.xml")
-        assertTrue("durable evidence.xml must exist at $DURABLE_ARTIFACT_DIR", evid.isFile)
-        Log.i(TAG, "durable artifacts at ${dest.absolutePath}: ${dest.list()?.joinToString()}")
+        try {
+            for (f in artifactDir.listFiles().orEmpty()) {
+                if (!f.isFile) continue
+                f.copyTo(File(dest, f.name), overwrite = true)
+            }
+            val evid = File(dest, "evidence.xml")
+            Log.i(
+                TAG,
+                "durable copy -> ${dest.absolutePath} evid=${evid.isFile} listing=${dest.list()?.joinToString()}",
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "durable Java copy failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
+        // Give host evidence-watcher time to adb-pull app-files before AGP uninstall.
+        try {
+            Thread.sleep(2_000)
+        } catch (_: InterruptedException) {
+        }
     }
 
     private fun grantBindPermissionOrFail() {

@@ -83,6 +83,35 @@ if [ "$DUMP_WAIT" -lt 30 ]; then DUMP_WAIT=30; fi
 ) &
 DUMP_PID=$!
 
+# Pull evidence while the suite runs — AGP often uninstalls the app before our
+# post-connected adb pull, wiping app-files. Test also sleeps 2s after writing.
+APP_WH="/storage/emulated/0/Android/data/$PKG/files/widget-host"
+STOP_WATCH="$ART/evidence-watch.stop"
+rm -f "$STOP_WATCH"
+(
+  echo "== evidence watcher start $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
+  while [ ! -f "$STOP_WATCH" ]; do
+    if adb shell "test -f $APP_WH/evidence.xml && echo OK" 2>/dev/null | tr -d '\r' | grep -q OK; then
+      echo "EVIDENCE_WATCH: found $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      adb shell "cp -a $APP_WH/. $DURABLE/ 2>/dev/null; chmod -R a+rX $DURABLE" 2>/dev/null || true
+      mkdir -p "$ART/app-files" "$ART/batarei-widget-host"
+      adb pull "$APP_WH/." "$ART/app-files/" 2>/dev/null || true
+      adb pull "$DURABLE/." "$ART/batarei-widget-host/" 2>/dev/null || true
+      if [ -f "$ART/app-files/evidence.xml" ] || [ -f "$ART/batarei-widget-host/evidence.xml" ]; then
+        sleep 1
+        adb shell "cp -a $APP_WH/. $DURABLE/" 2>/dev/null || true
+        adb pull "$APP_WH/." "$ART/app-files/" 2>/dev/null || true
+        adb pull "$DURABLE/." "$ART/batarei-widget-host/" 2>/dev/null || true
+        echo "EVIDENCE_WATCH: local copy OK"
+        break
+      fi
+    fi
+    sleep 0.4
+  done
+  echo "== evidence watcher end $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
+) &
+WATCH_PID=$!
+
 # Wipe evidence before every attempt (including transient retries).
 export GRADLE_RETRY_PRE_HOOK='clear_attempt_evidence'
 set +e
@@ -92,6 +121,10 @@ gradle_retry_transient ./gradlew --no-daemon :app:connectedDebugAndroidTest \
 TEST_STATUS=$?
 set -e
 unset GRADLE_RETRY_PRE_HOOK
+touch "$STOP_WATCH"
+pkill -P "$WATCH_PID" 2>/dev/null || true
+kill "$WATCH_PID" 2>/dev/null || true
+wait "$WATCH_PID" 2>/dev/null || true
 # Stop pre-timeout sleeper promptly — a bare kill on the subshell leaves `sleep`
 # running and `wait` blocks ~DUMP_WAIT (~19m) after every quick finish/fail.
 pkill -P "$DUMP_PID" 2>/dev/null || true

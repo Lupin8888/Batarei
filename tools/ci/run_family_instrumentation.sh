@@ -22,8 +22,12 @@ clear_attempt_evidence() {
   mkdir -p "$ART"
 }
 
-echo "== assemble + install debug APKs =="
+# Bound each Gradle attempt (default 20m). Live tee in gradle_retry_transient.
+export GRADLE_ATTEMPT_TIMEOUT_SEC="${GRADLE_ATTEMPT_TIMEOUT_SEC:-1200}"
+
+echo "== assemble + install debug APKs $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
 gradle_retry_transient ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+echo "== adb install $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
 adb install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
@@ -37,18 +41,18 @@ else
   exit 1
 fi
 
-echo "== connectedDebugAndroidTest =="
+echo "== connectedDebugAndroidTest $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
+adb devices -l || true
 # Wipe evidence before every attempt (including transient retries).
-run_connected() {
-  clear_attempt_evidence
-  ./gradlew --no-daemon :app:connectedDebugAndroidTest \
-    -Pandroid.testInstrumentationRunnerArguments.package=com.example.gauges \
-    -Pandroid.experimental.testOptions.uninstallAfterRun=false
-}
+export GRADLE_RETRY_PRE_HOOK='clear_attempt_evidence'
 set +e
-gradle_retry_transient run_connected
+gradle_retry_transient ./gradlew --no-daemon :app:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.package=com.example.gauges \
+  -Pandroid.experimental.testOptions.uninstallAfterRun=false
 TEST_STATUS=$?
 set -e
+unset GRADLE_RETRY_PRE_HOOK
+echo "== connected finished exit=$TEST_STATUS $(date -u +%Y-%m-%dT%H:%M:%SZ) =="
 
 echo "== pull durable widget-host evidence (this attempt only) =="
 adb pull "$DURABLE" "$ART/" 2>/dev/null || true

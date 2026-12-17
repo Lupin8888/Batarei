@@ -9,6 +9,8 @@ source "$ROOT/tools/ci/gradle_retry.sh"
 
 export GRADLE_RETRY_MAX=3
 export GRADLE_RETRY_DELAY=0
+export GRADLE_ATTEMPT_TIMEOUT_SEC=0
+unset GRADLE_RETRY_PRE_HOOK
 
 echo "== self-test: persistent exit 7 stays nonzero =="
 always7() {
@@ -28,6 +30,21 @@ if [ "$ec" -ne 7 ]; then
   exit 1
 fi
 echo "OK: persistent exit 7 → $ec"
+
+echo "== self-test: streaming preserves nonzero (PIPESTATUS) =="
+stream_fail() {
+  echo "line-before-fail"
+  return 3
+}
+set +e
+gradle_retry_transient stream_fail
+stream_ec=$?
+set -e
+if [ "$stream_ec" -ne 3 ]; then
+  echo "FAIL: streaming expected exit 3, got $stream_ec"
+  exit 1
+fi
+echo "OK: streaming preserves exit 3"
 
 echo "== self-test: bare if/fi must not be used for status (document bug) =="
 buggy_retry_demo() {

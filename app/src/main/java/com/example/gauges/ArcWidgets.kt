@@ -21,9 +21,16 @@ import androidx.glance.layout.*
 import com.example.gauges.shared.*
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.asin
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * «Круги» в стиле Samsung «Состояние аккумулятора»: дуга с разрывом внизу, иконка внутри,
@@ -47,28 +54,29 @@ class ArcWidget : GlanceAppWidget() {
     private fun Content(c: Context, appId: Int, revision: Int) {
         val size: DpSize = LocalSize.current
         val d = c.resources.displayMetrics.density
-        val w = max(1, (size.width.value * d).toInt())
-        val h = max(1, (size.height.value * d).toInt())
+        val rawW = max(1, (size.width.value * d).toInt())
+        val rawH = max(1, (size.height.value * d).toInt())
+        val m = ArcRenderer.cappedRenderMetrics(rawW, rawH, d)
         val st = remember(revision) { WCfg.of(c, appId) }
-        val g = ArcRenderer.grid(w, h, d, st.scale)
+        val g = ArcRenderer.grid(m.widthPx, m.heightPx, m.density, st.scale)
         val count = g.cols * g.rows
         val slots = remember(revision, count) { Slots.resolve(c, appId, count, Store.load(c)) }
-        val bmp = ArcRenderer.render(c, w, h, g, slots, st)
+        val bmp = ArcRenderer.render(c, m.widthPx, m.heightPx, g, slots, st, m.density)
         Box(GlanceModifier.fillMaxSize()) {
             Image(ImageProvider(bmp), "Заряд устройств", GlanceModifier.fillMaxSize(),
                 contentScale = androidx.glance.layout.ContentScale.FillBounds)
             // Невидимые «кнопки» поверх кругов: касание круга → выбор устройства для этого места.
             // В строке/столбце Glance не больше 10 элементов, поэтому длинные ряды делим на группы по 10.
-            Column(GlanceModifier.fillMaxSize().padding(horizontal = (g.padX / d).dp, vertical = (g.padY / d).dp)) {
+            Column(GlanceModifier.fillMaxSize().padding(horizontal = (g.padX / m.density).dp, vertical = (g.padY / m.density).dp)) {
                 (0 until g.rows).chunked(10).forEach { rowGroup ->
                     Column {
                         rowGroup.forEach { r ->
-                            Row(GlanceModifier.height((g.ch / d).dp)) {
+                            Row(GlanceModifier.height((g.ch / m.density).dp)) {
                                 (0 until g.cols).chunked(10).forEach { colGroup ->
                                     Row {
                                         colGroup.forEach { col ->
                                             val i = r * g.cols + col
-                                            Box(GlanceModifier.width((g.cw / d).dp).height((g.ch / d).dp)
+                                            Box(GlanceModifier.width((g.cw / m.density).dp).height((g.ch / m.density).dp)
                                                 .clickable(actionStartActivity<PickActivity>(
                                                     actionParametersOf(PickActivity.KEY_WIDGET to appId, PickActivity.KEY_SLOT to i,
                                                         PickActivity.KEY_COUNT to slots.size)))) {}
@@ -193,6 +201,24 @@ object FontCfg {
 
 object ArcRenderer {
     private const val BG = 0xFF1E2024.toInt()
+    /** Предел площади Bitmap виджета (~1.68 МБ ARGB_8888): защита от IPC-лимита RemoteViews на Fold. */
+    const val MAX_BITMAP_PIXELS = 420_000
+
+    data class RenderMetrics(val widthPx: Int, val heightPx: Int, val density: Float)
+
+    fun cappedRenderMetrics(wPx: Int, hPx: Int, dens: Float, maxPixels: Int = MAX_BITMAP_PIXELS): RenderMetrics {
+        val w = max(1, wPx)
+        val h = max(1, hPx)
+        val safeDens = if (dens > 0f) dens else 1f
+        val area = w.toLong() * h.toLong()
+        if (area <= maxPixels.toLong()) return RenderMetrics(w, h, safeDens)
+        val scale = sqrt(maxPixels.toDouble() / area.toDouble()).toFloat()
+        return RenderMetrics(
+            widthPx = max(1, (w * scale).toInt()),
+            heightPx = max(1, (h * scale).toInt()),
+            density = safeDens * scale,
+        )
+    }
 
     /** Сетка кругов под размер виджета: круг фиксированного размера, число кругов — сколько влезет. */
     class Grid(val cols: Int, val rows: Int, val padX: Float, val padY: Float, val cw: Float, val ch: Float, val d: Float)
@@ -214,11 +240,10 @@ object ArcRenderer {
         return Grid(cols, rows, padX, padY, cw, ch, min(cw * 0.82f, ch * 0.86f))
     }
 
-    fun render(c: Context, w: Int, h: Int, g: Grid, slots: List<Gauge?>, st: WSet): Bitmap {
+    fun render(c: Context, w: Int, h: Int, g: Grid, slots: List<Gauge?>, st: WSet, dens: Float = c.resources.displayMetrics.density): Bitmap {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val cv = Canvas(bmp)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        val dens = c.resources.displayMetrics.density
 
         // фон: «таблетка» для одной строки, скруглённый прямоугольник для нескольких
         val bgA = if (st.bgOn) st.bgAlpha.coerceIn(0f, 1f) else 0f
@@ -262,7 +287,8 @@ internal fun widgetRevision(c: Context, circleId: Int? = null): Int {
     val prefs = Cfg.p(c)
     return produceState(0, prefs, circleId) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == null || key == "rows" || key == "renamed" || key == PhoneCirclePrefs.KEY ||
+            if (key == null || key == "rows" || key == "renamed" || key == DeviceNames.PATH ||
+                key == PhoneCirclePrefs.KEY ||
                 (circleId == null && key == "updated") ||
                 (circleId != null && (key == Slots.preferenceKey(circleId) || WCfg.affects(circleId, key)))
             ) value++
@@ -271,6 +297,56 @@ internal fun widgetRevision(c: Context, circleId: Int? = null): Int {
         value++ // Pick up changes between the initial read and registration.
         awaitDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }.value
+}
+
+/**
+ * Склеивает серию запросов на перерисовку виджетов, не отменяя идущий проход Glance.
+ * Если во время обновления пришли новые данные, сразу выполняется ещё один проход.
+ */
+internal class WidgetUpdateCoalescer(
+    private val scope: CoroutineScope,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val runUpdate: suspend () -> Unit,
+) {
+    private val lock = Any()
+    private var running: Job? = null
+    private var pending = false
+
+    fun request() {
+        synchronized(lock) {
+            if (running?.isActive == true) {
+                pending = true
+                return
+            }
+            pending = false
+            running = scope.launch(dispatcher) {
+                try {
+                    while (true) {
+                        runUpdate()
+                        val again = synchronized(lock) {
+                            val next = pending
+                            pending = false
+                            if (!next) running = null
+                            next
+                        }
+                        if (!again) break
+                    }
+                } finally {
+                    synchronized(lock) {
+                        if (running === coroutineContext[Job]) running = null
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancel() {
+        synchronized(lock) {
+            pending = false
+            running?.cancel()
+            running = null
+        }
+    }
 }
 
 /** Request a composition for this widget if there is no active Glance session. */
@@ -291,7 +367,22 @@ suspend fun updateAllWidgets(c: Context) {
     val gm = GlanceAppWidgetManager(c)
     suspend fun upd(receiver: Class<*>, w: GlanceAppWidget) =
         awm.getAppWidgetIds(android.content.ComponentName(c, receiver)).forEach { id ->
-            try { w.update(c, gm.getGlanceIdBy(id)) } catch (e: Exception) { }
+            var lastErr: Exception? = null
+            for (attempt in 0..1) {
+                try {
+                    w.update(c, gm.getGlanceIdBy(id))
+                    lastErr = null
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastErr = e
+                    if (attempt == 0) delay(250)
+                }
+            }
+            if (lastErr != null) {
+                Log.w("BatareiWidget", "Could not update ${receiver.simpleName} #$id", lastErr)
+            }
         }
     upd(BatteryWidgetReceiver::class.java, BatteryWidget())
     val arc = ArcWidget()

@@ -115,11 +115,18 @@ def main():
         parser.error("Укажите --build-tools или ANDROID_HOME")
     expected = os.environ.get("BATAREI_RELEASE_CERT_SHA256", "").lower()
     previous = os.environ.get("BATAREI_PREVIOUS_CERT_SHA256", "").lower()
-    if args.publish and (previous == expected or any(not re.fullmatch(r"[a-f0-9]{64}", v) for v in (previous, expected))):
-        parser.error("Для выпуска с ротацией нужны проверенные BATAREI_PREVIOUS_CERT_SHA256 и BATAREI_RELEASE_CERT_SHA256")
+    rotate = bool(previous) and previous != expected
+    if args.publish:
+        if rotate and any(not re.fullmatch(r"[a-f0-9]{64}", v) for v in (previous, expected)):
+            parser.error("Для выпуска с ротацией нужны проверенные BATAREI_PREVIOUS_CERT_SHA256 и BATAREI_RELEASE_CERT_SHA256")
+        if not rotate and not re.fullmatch(r"[a-f0-9]{64}", expected):
+            parser.error("Для same-cert выпуска нужен проверенный BATAREI_RELEASE_CERT_SHA256")
     try:
-        if args.publish:
+        if args.publish and rotate:
             phone, watch = verify_rotation(args.apk, build_tools, previous, expected)
+            publish(args.apk, phone, args.notes)
+        elif args.publish:
+            phone, watch = verify(args.apk, build_tools, expected_cert=expected)
             publish(args.apk, phone, args.notes)
         else:
             phone, watch = verify(args.apk, build_tools, expected_cert=expected or None)

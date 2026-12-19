@@ -8,9 +8,12 @@ import android.bluetooth.BluetoothDevice
 import android.content.*
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.work.*
 import com.example.gauges.shared.*
 import com.google.android.gms.wearable.*
@@ -99,6 +102,7 @@ object Cloud {
         db().setPersistenceEnabled(true)         // работает и без сети, догоняет при подключении
     }
     private fun db() = FirebaseDatabase.getInstance(BuildConfig.FB_DB_URL)
+    fun goOnline() { if (configured) runCatching { db().goOnline() } }
     /** Номер версии для автообновления (открыт всем). */
     fun app(): DatabaseReference = db().getReference("app")
     /** Общая машина (Ник и Катя). */
@@ -139,15 +143,17 @@ object Cloud {
     catch (e: Exception) { e.message ?: e.toString() }
 
     /** Переименования из базы: старый ключ → новое название. */
-    fun renamed(s: DataSnapshot): Map<String, String> =
-        s.child("renamed").children.mapNotNull { r -> r.getValue(String::class.java)?.let { r.key!! to it } }.toMap()
+    fun renamed(s: DataSnapshot): Map<String, String> = parseRenamedNode(s.child("renamed"))
+    fun parseRenamedNode(s: DataSnapshot?): Map<String, String> =
+        s?.children?.mapNotNull { r -> r.getValue(String::class.java)?.let { r.key!! to it } }?.toMap() ?: emptyMap()
     fun renamedLocal(c: Context) = Renames.fromJson(Cfg.p(c).getString("renamed", null))
 
-    fun deviceNames(s: DataSnapshot): Map<String, String> =
-        s.child(DeviceNames.PATH).children.mapNotNull { child ->
+    fun deviceNames(s: DataSnapshot): Map<String, String> = parseDeviceNamesNode(s.child(DeviceNames.PATH))
+    fun parseDeviceNamesNode(s: DataSnapshot?): Map<String, String> =
+        s?.children?.mapNotNull { child ->
             val name = child.getValue(String::class.java)?.takeIf(DeviceNames::valid) ?: return@mapNotNull null
             child.key?.let { it to name }
-        }.toMap()
+        }?.toMap() ?: emptyMap()
 
     fun deviceNamesLocal(c: Context) = Renames.fromJson(Cfg.p(c).getString(DeviceNames.PATH, null))
 
@@ -158,11 +164,13 @@ object Cloud {
         targets().forEach { it.child(DeviceNames.PATH).child(DeviceNames.key(g.kind, g.stableName)).setValue(name).await() }
     }
 
-    fun put(g: Gauge) {
+    @Volatile var familyMemberConfirmed: Boolean = false
+
+    fun put(g: Gauge, publishFamily: Boolean = familyMemberConfirmed) {
         val v = mapOf("name" to g.name, "kind" to g.kind, "pct" to g.pct, "temp" to g.temp,
             "charging" to g.charging, "ts" to ServerValue.TIMESTAMP, "owner" to g.owner, "form" to g.form)
         targets().forEach { it.child("devices").child(key(g.name)).setValue(v) }
-        putFamilyLive(g)
+        if (publishFamily) putFamilyLive(g)
     }
 
     /**
@@ -222,16 +230,21 @@ object Cloud {
         targets().forEach { it.child("owners").child(Cfg.ownerKey(c)).setValue(v) }
     }
 
-    fun owners(s: DataSnapshot): Map<String, Owner> = s.child("owners").children.associate { o ->
+    fun owners(s: DataSnapshot): Map<String, Owner> = parseOwnersNode(s.child("owners"))
+
+    fun parseOwnersNode(s: DataSnapshot?): Map<String, Owner> = s?.children?.associate { o ->
         val n = o.child("name").getValue(String::class.java) ?: ""
         o.key!! to Owner(o.key!!, n, o.child("letter").getValue(String::class.java) ?: Owners.letter(n),
             o.child("color").getValue(Int::class.java) ?: Owners.palette.last())
-    }
+    } ?: emptyMap()
 
     /** geely — узел /cars/geely (отдельно от личного пространства). */
-    fun parse(s: DataSnapshot, ren: Map<String, String>, geely: DataSnapshot? = null): List<Gauge> {
+    fun parse(s: DataSnapshot, ren: Map<String, String>, geely: DataSnapshot? = null): List<Gauge> =
+        parseDevicesNode(s.child("devices"), ren, geely ?: s.child("geely"))
+
+    fun parseDevicesNode(devices: DataSnapshot?, ren: Map<String, String>, geely: DataSnapshot? = null): List<Gauge> {
         val out = mutableListOf<Gauge>()
-        s.child("devices").children.forEach { d ->
+        devices?.children?.forEach { d ->
             if (d.key in ren) return@forEach
             out += Gauge(d.child("name").getValue(String::class.java) ?: d.key ?: "?",
                 d.child("kind").getValue(String::class.java) ?: Kind.PHONE,
@@ -242,7 +255,7 @@ object Cloud {
                 form = d.child("form").getValue(String::class.java) ?: "",
                 owner = d.child("owner").getValue(String::class.java) ?: "")
         }
-        (geely ?: s.child("geely")).takeIf { it.exists() }?.let { g ->
+        geely?.takeIf { it.exists() }?.let { g ->
             g.child("charge").getValue(Int::class.java)?.let {
                 out += Gauge("Geely · заряд", Kind.CAR, it, ts = g.child("ts").getValue(Long::class.java) ?: 0L,
                     note = g.child("src").getValue(String::class.java) ?: "")
@@ -252,6 +265,25 @@ object Cloud {
             }
         }
         return out
+    }
+}
+
+/** Ограниченный экспоненциальный интервал переподписки при обрыве/отмене слушателя Firebase. */
+internal class ReconnectBackoff(
+    private val baseMs: Long = 2_000L,
+    private val maxMs: Long = 60_000L,
+) {
+    private var step = 0
+
+    fun nextDelayMs(): Long {
+        val shift = step.coerceAtMost(20)
+        val delay = (baseMs shl shift).coerceAtMost(maxMs)
+        if (delay < maxMs) step++
+        return delay
+    }
+
+    fun reset() {
+        step = 0
     }
 }
 
@@ -279,12 +311,21 @@ class LiveService : Service() {
     private var familyPeers: Set<String> = emptySet()
     private val familyLiveByOwner = linkedMapOf<String, List<FamilyShare.Snapshot>>()
     private val familyPeerListeners = linkedMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
-    private var listener: ValueEventListener? = null
-    private var lastRoot: DataSnapshot? = null
+    private var attachedUid: String? = null
+    private var devicesSnap: DataSnapshot? = null
+    private var ownersSnap: DataSnapshot? = null
+    private var renamedSnap: DataSnapshot? = null
+    private var deviceNamesSnap: DataSnapshot? = null
     private var geelySnap: DataSnapshot? = null
-    private val extra = mutableListOf<Pair<DatabaseReference, ValueEventListener>>()
+    private val appWatchers = mutableListOf<Pair<DatabaseReference, ValueEventListener>>()
+    private val userWatchers = mutableListOf<Pair<DatabaseReference, ValueEventListener>>()
+    private val reconnectBackoff = ReconnectBackoff()
+    private var attachJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var authListener: FirebaseAuth.AuthStateListener? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var rebuildJob: Job? = null
-    private var outputJob: Job? = null
+    private val widgetCoalescer = WidgetUpdateCoalescer(scope) { updateAllWidgets(this@LiveService) }
     private var familyRepublished = false
     private val displayPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == PhoneCirclePrefs.KEY || key == StatusIcon.KEY) refreshNotification(Store.load(this))
@@ -333,12 +374,12 @@ class LiveService : Service() {
                         val g = Gauge(name, Kind.BT, lvl, ts = System.currentTimeMillis(), owner = Cfg.ownerKey(c),
                             sourceName = d.address)
                         bt[d.address] = g
-                        Cloud.putFamilyLive(g)   // только при реальном событии заряда
+                        if (familyMembership == FamilyShare.Membership.Yes) Cloud.putFamilyLive(g)   // только при подтверждённом членстве и реальном BATTERY_LEVEL
                     }
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                     bt.remove(d.address)
-                    Cloud.clearFamilyLive(d.address)
+                    if (familyMembership == FamilyShare.Membership.Yes) Cloud.clearFamilyLive(d.address)
                 }
             }
             rebuild()
@@ -426,31 +467,153 @@ class LiveService : Service() {
         else registerReceiver(repost, IntentFilter(ACTION_REPOST))
         val f = IntentFilter().apply { addAction(BT_BATTERY); addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED) }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(btReceiver, f, RECEIVER_EXPORTED) else registerReceiver(btReceiver, f)
-        if (Cloud.configured) scope.launch {
-            val c = this@LiveService
+        registerNetworkCallback()
+        if (Cloud.configured) {
+            val c = this
             // номер версии для автообновления — всем, даже без входа (/app открыт на чтение)
-            watch(Cloud.app()) { s ->
+            watchApp(Cloud.app()) { s ->
                 val before = Cfg.p(c).getInt("upCode", 0)
                 Updater.onInfo(c, Updater.parseApp(s))
                 if (Cfg.p(c).getInt("upCode", 0) != before) Cloud.putPhoneDiag(c)   // «видит обновление» — в диагностику
             }
-            val myRoot = Cloud.root() ?: return@launch   // без входа: обмена нет, своё устройство видно
-            Cloud.putOwner(c)
-            Cloud.putPhoneDiag(c)
-            // Geely до первого снимка пространства, чтобы круг машины не мигал пустым (нет доступа — просто без машины)
-            try { geelySnap = withTimeout(5_000) { Cloud.geely().get().await() } } catch (e: Exception) { }
-            watch(Cloud.geely()) { s -> geelySnap = s; lastRoot?.let { apply(it) } }
-            val l = object : ValueEventListener {
-                override fun onDataChange(s: DataSnapshot) { lastRoot = s; apply(s) }
-                override fun onCancelled(e: DatabaseError) { }
+            val al = FirebaseAuth.AuthStateListener {
+                scope.launch {
+                    val uid = Cloud.uid()
+                    if (uid != attachedUid) attachUserWatchers(uid)
+                }
             }
-            listener = l
-            root = myRoot
-            myRoot.addValueEventListener(l)
+            authListener = al
+            runCatching { FirebaseAuth.getInstance().addAuthStateListener(al) }
+            attachUserWatchers(Cloud.uid())
+        }
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scope.launch {
+                    Cloud.goOnline()
+                    if (Cloud.configured) {
+                        val uid = Cloud.uid()
+                        if (uid != null && (attachedUid != uid || (userWatchers.isEmpty() && attachJob?.isActive != true))) {
+                            attachUserWatchers(uid)
+                        }
+                    }
+                    rebuild(immediate = true)
+                }
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun watchApp(ref: DatabaseReference, on: (DataSnapshot) -> Unit) {
+        val l = object : ValueEventListener {
+            override fun onDataChange(s: DataSnapshot) = on(s)
+            override fun onCancelled(e: DatabaseError) {
+                Log.w("LiveService", "App listener cancelled: ${e.code} ${e.message}")
+            }
+        }
+        ref.addValueEventListener(l)
+        appWatchers += ref to l
+    }
+
+    private fun watchUser(
+        ref: DatabaseReference,
+        onCancel: ((DatabaseError) -> Unit)? = null,
+        on: (DataSnapshot) -> Unit,
+    ) {
+        val l = object : ValueEventListener {
+            override fun onDataChange(s: DataSnapshot) = on(s)
+            override fun onCancelled(e: DatabaseError) { onCancel?.invoke(e) }
+        }
+        ref.addValueEventListener(l)
+        userWatchers += ref to l
+    }
+
+    private fun detachUserWatchers() {
+        userWatchers.forEach { (r, l) -> r.removeEventListener(l) }
+        userWatchers.clear()
+        clearFamilyPeerWatchers()
+    }
+
+    private fun scheduleReconnect(reason: String) {
+        if (!Cloud.configured || reconnectJob?.isActive == true) return
+        val delayMs = reconnectBackoff.nextDelayMs()
+        Log.w("LiveService", "Scheduling Firebase re-subscribe in ${delayMs}ms ($reason)")
+        reconnectJob = scope.launch {
+            delay(delayMs)
+            Cloud.goOnline()
+            val uid = Cloud.uid()
+            if (uid != null) attachUserWatchers(uid)
+        }
+    }
+
+    private fun attachUserWatchers(uid: String?) {
+        attachJob?.cancel()
+        reconnectJob?.cancel()
+        detachUserWatchers()
+        attachedUid = uid
+        devicesSnap = null
+        ownersSnap = null
+        renamedSnap = null
+        deviceNamesSnap = null
+        familyRepublished = false
+        if (uid.isNullOrBlank()) {
+            Cloud.familyMemberConfirmed = false
+            familyMembership = FamilyShare.Membership.Unknown
+            familyPeers = emptySet()
+            rebuild(immediate = true)
+            return
+        }
+        val c = this
+        val myRoot = Cloud.root() ?: return
+        Cloud.putOwner(c)
+        Cloud.putPhoneDiag(c)
+        attachJob = scope.launch {
+            // Geely до первого снимка устройств, чтобы круг машины не мигал пустым (нет доступа — просто без машины)
+            try { geelySnap = withTimeout(5_000) { Cloud.geely().get().await() } } catch (_: Exception) { }
+            if (attachedUid != uid) return@launch
+            watchUser(Cloud.geely(), onCancel = { e ->
+                Log.w("LiveService", "Geely listener cancelled: ${e.code} ${e.message}")
+            }) { s ->
+                geelySnap = s
+                if (devicesSnap != null) applySpace()
+            }
+            val onSpaceCancel: (String) -> (DatabaseError) -> Unit = { node ->
+                { e ->
+                    Log.w("LiveService", "Space '$node' listener cancelled: ${e.code} ${e.message}")
+                    scheduleReconnect("$node:${e.code}")
+                }
+            }
+            // Подписываемся только на лёгкие узлы виджета (~1 КБ), не на весь корень /s/{uid} с analytics (60+ КБ).
+            watchUser(myRoot.child("devices"), onCancel = onSpaceCancel("devices")) { s ->
+                devicesSnap = s
+                reconnectBackoff.reset()
+                applySpace()
+            }
+            watchUser(myRoot.child("owners"), onCancel = onSpaceCancel("owners")) { s ->
+                ownersSnap = s
+                reconnectBackoff.reset()
+                applySpace()
+            }
+            watchUser(myRoot.child("renamed"), onCancel = onSpaceCancel("renamed")) { s ->
+                renamedSnap = s
+                reconnectBackoff.reset()
+                applySpace()
+            }
+            watchUser(myRoot.child(DeviceNames.PATH), onCancel = onSpaceCancel(DeviceNames.PATH)) { s ->
+                deviceNamesSnap = s
+                reconnectBackoff.reset()
+                applySpace()
+            }
             // Семейная витрина: свой membership + peers + live/{peer} (без parent members/live list read)
-            val myUid = Cloud.uid() ?: return@launch
-            Cloud.familyMembership(myUid)?.let { memRef ->
-                watch(memRef, onCancel = {
+            Cloud.familyMembership(uid)?.let { memRef ->
+                watchUser(memRef, onCancel = {
+                    Cloud.familyMemberConfirmed = false
                     familyMembership = FamilyShare.Membership.No
                     familyRepublished = false
                     clearFamilyPeerWatchers()
@@ -459,6 +622,7 @@ class LiveService : Service() {
                 }) { s ->
                     val joined = Cloud.parseMembershipFlag(s)
                     val prev = familyMembership
+                    Cloud.familyMemberConfirmed = joined
                     familyMembership = if (joined) FamilyShare.Membership.Yes else FamilyShare.Membership.No
                     if (!joined) {
                         familyRepublished = false
@@ -472,7 +636,7 @@ class LiveService : Service() {
                 }
             }
             Cloud.familyPeers()?.let { peersRef ->
-                watch(peersRef, onCancel = {
+                watchUser(peersRef, onCancel = {
                     familyPeers = emptySet()
                     clearFamilyPeerWatchers()
                     rebuild()
@@ -501,16 +665,6 @@ class LiveService : Service() {
         remote.filter { FamilyShare.isShowcaseKind(it.kind) && !FamilyShare.isForeignFamilyRow(it) }
             .forEach { Cloud.putFamilyLive(it) }
         bt.values.forEach { Cloud.putFamilyLive(it) }
-    }
-
-    private var root: DatabaseReference? = null
-
-    private fun watch(ref: DatabaseReference, onCancel: (() -> Unit)? = null, on: (DataSnapshot) -> Unit) {
-        val l = object : ValueEventListener {
-            override fun onDataChange(s: DataSnapshot) = on(s)
-            override fun onCancelled(e: DatabaseError) { onCancel?.invoke() }
-        }
-        ref.addValueEventListener(l); extra += ref to l
     }
 
     private fun clearFamilyPeerWatchers() {
@@ -548,20 +702,24 @@ class LiveService : Service() {
         }
     }
 
-    /** Снимок пространства (или общей группы до входа) → виджеты, уведомление, часы. */
-    private fun apply(s: DataSnapshot) {
+    /** Снимок дочерних узлов пространства → виджеты, уведомление, часы. */
+    private fun applySpace() {
         val c = this
-        val ren = Cloud.renamed(s)
-        val newNames = Cloud.deviceNames(s)
+        val ren = renamedSnap?.let(Cloud::parseRenamedNode) ?: legacyNames
+        val newNames = deviceNamesSnap?.let(Cloud::parseDeviceNamesNode) ?: names
         val changed = names != newNames || legacyNames != ren
         val prefs = Cfg.p(c)
         val oldName = Cfg.name(c)
-        prefs.edit().putString("renamed", Renames.toJson(ren))
-            .putString(DeviceNames.PATH, Renames.toJson(newNames)).apply()
+        if (renamedSnap != null || deviceNamesSnap != null) {
+            prefs.edit().apply {
+                if (renamedSnap != null) putString("renamed", Renames.toJson(ren))
+                if (deviceNamesSnap != null) putString(DeviceNames.PATH, Renames.toJson(newNames))
+            }.apply()
+        }
         names = newNames
         legacyNames = ren
-        val newRemote = Cloud.parse(s, ren, geelySnap)
-        val newOwners = Cloud.owners(s)
+        val newRemote = if (devicesSnap != null) Cloud.parseDevicesNode(devicesSnap, ren, geelySnap) else remote
+        val newOwners = ownersSnap?.let(Cloud::parseOwnersNode) ?: owners
         val dataChanged = remote != newRemote || owners != newOwners
         remote = newRemote
         owners = newOwners
@@ -574,10 +732,19 @@ class LiveService : Service() {
 
     override fun onDestroy() {
         Cfg.p(this).unregisterOnSharedPreferenceChangeListener(displayPrefsListener)
+        networkCallback?.let { cb ->
+            runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
+        authListener?.let { al -> runCatching { FirebaseAuth.getInstance().removeAuthStateListener(al) } }
+        authListener = null
+        attachJob?.cancel()
+        reconnectJob?.cancel()
         unregisterReceiver(battery); unregisterReceiver(btReceiver); unregisterReceiver(repost); unregisterReceiver(journalEvents)
-        listener?.let { l -> root?.removeEventListener(l) }
-        clearFamilyPeerWatchers()
-        extra.forEach { (r, l) -> r.removeEventListener(l) }
+        detachUserWatchers()
+        appWatchers.forEach { (r, l) -> r.removeEventListener(l) }
+        appWatchers.clear()
+        widgetCoalescer.cancel()
         scope.cancel(); super.onDestroy()
     }
 
@@ -621,8 +788,7 @@ class LiveService : Service() {
             }
             refreshNotification(sorted)
             scope.launch { sendToWatch(c, sorted) }
-            outputJob?.cancel()
-            outputJob = scope.launch(Dispatchers.Default) { updateAllWidgets(c) }
+            widgetCoalescer.request()
         }
     }
 

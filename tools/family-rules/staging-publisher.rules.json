@@ -1,0 +1,47 @@
+{
+  "rules": {
+    "app": {
+      ".read": true,
+      ".write": "auth != null && auth.uid === 'uidPublisher'",
+      ".validate": "newData.hasChildren(['code', 'name', 'url'])",
+      "code": {
+        ".validate": "newData.isNumber() && newData.val() % 1 === 0 && newData.val() > 0 && newData.val() <= 2147483647 && (!data.exists() || newData.val() > data.val())"
+      },
+      "name": {
+        ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 32"
+      },
+      "url": {
+        ".validate": "newData.isString() && newData.val().beginsWith('https://github.com/Lupin8888/batarei-apk/releases/download/') && newData.val().endsWith('.apk')"
+      },
+      "notes": {
+        ".validate": "newData.isString() && newData.val().length <= 1000"
+      },
+      "sha256": {
+        ".validate": "newData.isString() && newData.val().length === 64"
+      },
+      "$other": {
+        ".validate": false
+      }
+    },
+    "cars": {
+      "geely": {
+        ".read": "auth != null && auth.uid !== 'uidPublisher' && auth.token.email_verified == true && (auth.token.email == 'nngusarov@gmail.com' || auth.token.email == 'chord8738@gmail.com')",
+        ".write": false
+      }
+    },
+    "s": {
+      "$uid": {
+        ".read": "auth != null && auth.uid !== 'uidPublisher' && auth.uid === $uid",
+        ".write": "auth != null && auth.uid !== 'uidPublisher' && auth.uid === $uid"
+      }
+    },
+    "g": {
+      "$group": {
+        "app": {
+          ".read": "auth != null && auth.uid !== 'uidPublisher'",
+          ".write": false
+        }
+      }
+    }
+  }
+}

@@ -275,36 +275,51 @@ object AnalyticsSync {
         val out = LinkedHashMap<String, Map<String, Any?>>(byDay.size)
         for ((dayKey, daySamples) in byDay) {
             val sorted = daySamples.sortedBy { it.ts }
-            val step = ((sorted.last().ts - sorted.first().ts) / maxPointsPerDay.coerceAtLeast(1)).coerceAtLeast(60_000L)
-            val points = ArrayList<Map<String, Any?>>(maxPointsPerDay)
-            var bucketStart = sorted.first().ts
-            var last: BatterySample? = null
-            var tMin = Double.POSITIVE_INFINITY
-            var tMax = Double.NEGATIVE_INFINITY
-            fun flush(endTs: Long) {
-                val s = last ?: return
-                points += mapOf(
-                    "t" to endTs,
-                    "pct" to s.pct,
-                    "tmin" to tMin.takeIf { it.isFinite() },
-                    "tmax" to tMax.takeIf { it.isFinite() },
-                    "plug" to s.plugged,
-                )
-                tMin = Double.POSITIVE_INFINITY
-                tMax = Double.NEGATIVE_INFINITY
-            }
-            for (s in sorted) {
-                while (s.ts >= bucketStart + step && last != null) {
-                    flush(bucketStart + step)
-                    bucketStart += step
+            val points: List<Map<String, Any?>>
+            if (sorted.size <= maxPointsPerDay) {
+                // Keep original ticks when the day is already within the cap.
+                points = sorted.map { s ->
+                    mapOf(
+                        "t" to s.ts,
+                        "pct" to s.pct,
+                        "tmin" to s.tempC,
+                        "tmax" to s.tempC,
+                        "plug" to s.plugged,
+                    )
                 }
-                last = s
-                s.tempC?.let {
-                    if (it < tMin) tMin = it
-                    if (it > tMax) tMax = it
+            } else {
+                val step = ((sorted.last().ts - sorted.first().ts) / maxPointsPerDay.coerceAtLeast(1)).coerceAtLeast(60_000L)
+                val downsampled = ArrayList<Map<String, Any?>>(maxPointsPerDay)
+                var bucketStart = sorted.first().ts
+                var last: BatterySample? = null
+                var tMin = Double.POSITIVE_INFINITY
+                var tMax = Double.NEGATIVE_INFINITY
+                fun flush(endTs: Long) {
+                    val s = last ?: return
+                    downsampled += mapOf(
+                        "t" to endTs,
+                        "pct" to s.pct,
+                        "tmin" to tMin.takeIf { it.isFinite() },
+                        "tmax" to tMax.takeIf { it.isFinite() },
+                        "plug" to s.plugged,
+                    )
+                    tMin = Double.POSITIVE_INFINITY
+                    tMax = Double.NEGATIVE_INFINITY
                 }
+                for (s in sorted) {
+                    while (s.ts >= bucketStart + step && last != null) {
+                        flush(bucketStart + step)
+                        bucketStart += step
+                    }
+                    last = s
+                    s.tempC?.let {
+                        if (it < tMin) tMin = it
+                        if (it > tMax) tMax = it
+                    }
+                }
+                flush(sorted.last().ts)
+                points = downsampled
             }
-            flush(sorted.last().ts)
             out[dayKey] = mapOf(
                 "schemaVer" to SCHEMA,
                 "day" to dayKey,
@@ -564,7 +579,7 @@ object AnalyticsSync {
         }
     }
 
-    /** Читает историю точек `% / °C` из суточных бакетов `days/*` (с fallback на `series/overview`) за `[fromMs..toMs]`. */
+    /** Читает историю точек `% / °C` из суточных бакетов `days/{day}` (с fallback на `series/overview`) за `[fromMs..toMs]`. */
     fun parseDailySamples(deviceSnap: DataSnapshot, fromMs: Long, toMs: Long): List<BatterySample> {
         val daysNode = deviceSnap.child("days")
         val buckets = LinkedHashMap<String, Map<String, Any?>>()
@@ -616,7 +631,7 @@ object AnalyticsSync {
         return out.sortedBy { it.ts }
     }
 
-    /** Читает сохранённые ночные окна `nights/*` за `[fromMs..toMs]`. */
+    /** Читает сохранённые ночные окна `nights/{id}` за `[fromMs..toMs]`. */
     fun parseNights(deviceSnap: DataSnapshot, fromMs: Long, toMs: Long): List<NightDrainWindow> {
         val node = deviceSnap.child("nights")
         if (!node.exists()) return emptyList()

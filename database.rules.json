@@ -70,6 +70,35 @@
             }
           }
         }
+      },
+      "history": {
+        "$ownerUid": {
+          ".read": "auth != null && root.child('family').child('config').child('members').child(auth.uid).val() === true && root.child('family').child('config').child('members').child($ownerUid).val() === true",
+          "$deviceKey": {
+            ".write": "auth != null && auth.uid === $ownerUid && root.child('family').child('config').child('members').child(auth.uid).val() === true",
+            "meta": {
+              ".validate": "newData.hasChildren(['deviceId', 'name', 'ownerUid']) && newData.child('ownerUid').val() === auth.uid && newData.child('ownerUid').val() === $ownerUid"
+            },
+            "charges": {
+              "$sid": {
+                ".validate": "newData.hasChildren(['sid', 'start', 'end', 'pct0', 'pct1']) && newData.child('sid').val() === $sid && newData.child('start').isNumber() && newData.child('end').isNumber()"
+              }
+            },
+            "nights": {
+              "$nightId": {
+                ".validate": "newData.hasChildren(['start', 'end', 'pct0', 'pct1', 'rate']) && newData.child('start').isNumber() && newData.child('end').isNumber()"
+              }
+            },
+            "days": {
+              "$dayKey": {
+                ".validate": "$dayKey.matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/) && newData.hasChildren(['day', 'points']) && newData.child('day').val() === $dayKey"
+              }
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        }
       }
     },
     "g": {

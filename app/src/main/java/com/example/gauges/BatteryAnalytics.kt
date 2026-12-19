@@ -594,8 +594,32 @@ object BatteryAnalytics {
         measuredHardwareCycles: Int? = null,
         designCapacityMah: Int? = null,
         timeZone: TimeZone = TimeZone.getDefault(),
+    ): PeriodReport = buildReportForRange(
+        fromMs = nowMs - period.days.toLong() * 24L * 3_600_000L,
+        toMs = nowMs,
+        period = period,
+        allSamples = allSamples,
+        allCharges = allCharges,
+        precomputedNights = null,
+        measuredHardwareCycles = measuredHardwareCycles,
+        designCapacityMah = designCapacityMah,
+        timeZone = timeZone,
+    )
+
+    /** Формирует отчёт за произвольный период [fromMs..toMs] (включая удалённые/семейные данные). */
+    fun buildReportForRange(
+        fromMs: Long,
+        toMs: Long,
+        period: ReportPeriod = ReportPeriod.WEEK,
+        allSamples: List<BatterySample>,
+        allCharges: List<ChargeRecord>,
+        precomputedNights: List<NightDrainWindow>? = null,
+        measuredHardwareCycles: Int? = null,
+        designCapacityMah: Int? = null,
+        timeZone: TimeZone = TimeZone.getDefault(),
     ): PeriodReport {
-        val windowStart = nowMs - period.days.toLong() * 24L * 3_600_000L
+        val windowStart = min(fromMs, toMs)
+        val nowMs = max(fromMs, toMs)
         val samples = allSamples.filter { it.ts in windowStart..nowMs }.sortedBy { it.ts }
         val charges = allCharges.filter { it.end >= windowStart && it.start <= nowMs }.sortedBy { it.start }
 
@@ -603,6 +627,7 @@ object BatteryAnalytics {
         val daysWithData = buildSet {
             samples.forEach { add(dayFmt.format(Date(it.ts))) }
             charges.forEach { add(dayFmt.format(Date(it.start))) }
+            precomputedNights?.filter { it.endTs in windowStart..nowMs }?.forEach { add(dayFmt.format(Date(it.endTs))) }
         }.size
 
         val totalChargedMah = charges.mapNotNull { it.mah?.takeIf { m -> m > 0 } }.sum()
@@ -686,7 +711,10 @@ object BatteryAnalytics {
             ((elOffTotal - upOffTotal).toDouble() / elOffTotal).coerceIn(0.0, 1.0)
         } else null
 
-        val nightWindows = detectNightDrain(samples, timeZone)
+        val nightWindows = precomputedNights
+            ?.filter { it.endTs >= windowStart && it.startTs <= nowMs }
+            ?.sortedByDescending { it.startTs }
+            ?: detectNightDrain(samples, timeZone)
         val avgNight = nightWindows.takeIf { it.isNotEmpty() }?.map { it.drainPctPerHour }?.average()?.let(ChargeMath::round2)
         val health = assessHealth(allCharges, charges, measuredHardwareCycles, designCapacityMah)
         val buckets = buildBuckets(period, windowStart, nowMs, samples, charges, nightWindows, timeZone)
@@ -736,15 +764,16 @@ object BatteryAnalytics {
         nights: List<NightDrainWindow>,
         timeZone: TimeZone,
     ): List<PeriodBucket> {
-        val count = when (period) {
-            ReportPeriod.DAY -> 6     // 6 интервалов по 4 часа
-            ReportPeriod.WEEK -> 7    // 7 дней
-            ReportPeriod.MONTH -> 10  // 10 интервалов по 3 дня для читаемого графика
-        }
         val span = max(1L, nowMs - windowStart)
+        val spanDays = ((span + 86_399_999L) / 86_400_000L).toInt().coerceAtLeast(1)
+        val count = when {
+            span <= 36L * 3_600_000L -> 6
+            spanDays <= 10 -> spanDays.coerceAtLeast(2)
+            else -> 10
+        }
         val step = span / count
         val fmt = SimpleDateFormat(
-            if (period == ReportPeriod.DAY) "HH:mm" else "dd.MM",
+            if (span <= 36L * 3_600_000L) "HH:mm" else "dd.MM",
             Locale("ru"),
         ).apply { this.timeZone = timeZone }
 

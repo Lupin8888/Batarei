@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +46,31 @@ import kotlin.math.roundToInt
 
 private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
+/** Загружает свои удалённые устройства (`/s/{uid}/analytics/devices`) и устройства семьи (`/family/history/{peerUid}`). */
+private suspend fun loadAccessibleDevices(c: android.content.Context): List<AnalyticsSync.RemoteDevice> {
+    if (!Cloud.active()) return emptyList()
+    val own = runCatching {
+        Cloud.root()?.get()?.await()?.let { AnalyticsSync.parseDevices(it) }.orEmpty()
+    }.getOrDefault(emptyList())
+    val myUid = Cloud.uid().orEmpty()
+    val family = runCatching {
+        val isMember = Cloud.familyMembership(myUid)?.get()?.await()?.getValue(Boolean::class.java) == true
+        if (!isMember) return@runCatching emptyList<AnalyticsSync.RemoteDevice>()
+        val peersSnap = Cloud.familyPeers()?.get()?.await()
+        @Suppress("UNCHECKED_CAST")
+        val peers = FamilyShare.membersFromMap(peersSnap?.value as? Map<String, *>) - myUid
+        buildList {
+            for (peerUid in peers) {
+                runCatching {
+                    val histSnap = Cloud.familyHistory(peerUid)?.get()?.await()
+                    if (histSnap != null) addAll(AnalyticsSync.parseFamilyHistoryDevices(peerUid, histSnap))
+                }
+            }
+        }
+    }.getOrDefault(emptyList())
+    return own + family
+}
+
 private enum class BarMetric(val label: String, val unit: String) {
     CHARGED_MAH("Заряд", "мАч"),
     NIGHT_DRAIN("Ночь", "%/ч"),
@@ -73,6 +99,10 @@ class AnalyticsActivity : ComponentActivity() {
         val c = this
         val scope = rememberCoroutineScope()
         var period by remember { mutableStateOf(ReportPeriod.WEEK) }
+        var useCustomRange by remember { mutableStateOf(false) }
+        var customFromMs by remember { mutableLongStateOf(System.currentTimeMillis() - 14L * 86_400_000L) }
+        var customToMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+        var showRangeDialog by remember { mutableStateOf(false) }
         var designCap by remember { mutableStateOf(DevicePassport.ensureDesignCapacity(c)) }
         var showDesignDialog by remember { mutableStateOf(false) }
         var samples by remember { mutableStateOf<List<BatterySample>>(emptyList()) }
@@ -81,6 +111,7 @@ class AnalyticsActivity : ComponentActivity() {
         var remoteDevices by remember { mutableStateOf<List<AnalyticsSync.RemoteDevice>>(emptyList()) }
         var selectedDeviceKey by remember { mutableStateOf("local") }
         var remoteMeta by remember { mutableStateOf<AnalyticsSync.RemoteDevice?>(null) }
+        var remoteLive by remember { mutableStateOf<FamilyShare.Snapshot?>(null) }
         var remoteSummary by remember { mutableStateOf<Map<String, Any?>?>(null) }
         var loading by remember { mutableStateOf(true) }
         var actionMsg by remember { mutableStateOf("") }
@@ -88,18 +119,20 @@ class AnalyticsActivity : ComponentActivity() {
         var refreshToken by remember { mutableIntStateOf(0) }
         val isLocal = selectedDeviceKey == "local"
 
-        LaunchedEffect(period, designCap, refreshToken, selectedDeviceKey) {
+        LaunchedEffect(period, useCustomRange, customFromMs, customToMs, designCap, refreshToken, selectedDeviceKey) {
             loading = true
             val now = System.currentTimeMillis()
-            val since = now - period.days.toLong() * 24L * 3_600_000L
+            val windowEnd = if (useCustomRange) customToMs else now
+            val windowStart = if (useCustomRange) customFromMs else (now - period.days.toLong() * 86_400_000L)
             if (isLocal) {
                 val loaded = withContext(Dispatchers.IO) {
-                    val s = Reports.samplesSince(c, since)
+                    val s = Reports.samplesSince(c, windowStart).filter { it.ts <= windowEnd }
                     val allCharges = Reports.allCharges(c)
                     val hwCycles = Reports.latestMeasuredCycles(c)
-                    val r = BatteryAnalytics.buildReport(
+                    val r = BatteryAnalytics.buildReportForRange(
+                        fromMs = windowStart,
+                        toMs = windowEnd,
                         period = period,
-                        nowMs = now,
                         allSamples = s,
                         allCharges = allCharges,
                         measuredHardwareCycles = hwCycles,
@@ -111,40 +144,59 @@ class AnalyticsActivity : ComponentActivity() {
                 report = loaded.second
                 remoteCharges = emptyList()
                 remoteMeta = null
+                remoteLive = null
                 remoteSummary = null
                 cal = Charges.cal(c)
             } else {
                 val remote = withContext(Dispatchers.IO) {
                     runCatching {
-                        val root = Cloud.root()?.get()?.await()
-                        val devices = root?.let { AnalyticsSync.parseDevices(it) }.orEmpty()
-                        val snap = root?.child("analytics")?.child("devices")?.child(selectedDeviceKey)
+                        val allDevices = loadAccessibleDevices(c)
+                        val meta = allDevices.find { it.selectionId == selectedDeviceKey }
+                        val snap = when {
+                            meta == null -> null
+                            meta.isFamily && !meta.ownerUid.isNullOrBlank() ->
+                                Cloud.familyHistory(meta.ownerUid)?.child(meta.key)?.get()?.await()
+                            else ->
+                                Cloud.root()?.child("analytics")?.child("devices")?.child(meta.key)?.get()?.await()
+                        }
+                        val liveSnap = if (meta?.isFamily == true && !meta.ownerUid.isNullOrBlank()) {
+                            runCatching {
+                                val ownerLive = Cloud.familyLive()?.child(meta.ownerUid)?.get()?.await()
+                                @Suppress("UNCHECKED_CAST")
+                                val map = ownerLive?.value as? Map<String, *>
+                                FamilyShare.parseLiveOwner(meta.ownerUid, map)
+                                    .find { it.deviceKey == meta.key || it.name.equals(meta.name, ignoreCase = true) }
+                            }.getOrNull()
+                        } else null
                         val charges = snap?.let { AnalyticsSync.parseCharges(it) }.orEmpty()
-                        val summary = snap?.let { AnalyticsSync.parseSummary(it, period) }
-                        val meta = devices.find { it.key == selectedDeviceKey }
-                        val r = BatteryAnalytics.buildReport(
+                        val filteredCharges = charges.filter { it.end >= windowStart && it.start <= windowEnd }
+                        val remoteSamples = snap?.let { AnalyticsSync.parseDailySamples(it, windowStart, windowEnd) }.orEmpty()
+                        val remoteNights = snap?.let { AnalyticsSync.parseNights(it, windowStart, windowEnd) }.orEmpty()
+                        val summary = if (!useCustomRange) snap?.let { AnalyticsSync.parseSummary(it, period) } else null
+                        val r = BatteryAnalytics.buildReportForRange(
+                            fromMs = windowStart,
+                            toMs = windowEnd,
                             period = period,
-                            nowMs = now,
-                            allSamples = emptyList(),
+                            allSamples = remoteSamples,
                             allCharges = charges,
-                            measuredHardwareCycles = meta?.let { null },
+                            precomputedNights = remoteNights,
+                            measuredHardwareCycles = null,
                             designCapacityMah = null,
                         )
-                        Quad(devices, charges, summary, meta to r)
+                        Quad(allDevices, filteredCharges, summary to liveSnap, Triple(meta, r, remoteSamples))
                     }.getOrNull()
                 }
                 remoteDevices = remote?.a.orEmpty()
                 remoteCharges = remote?.b.orEmpty()
-                remoteSummary = remote?.c
+                remoteSummary = remote?.c?.first
+                remoteLive = remote?.c?.second
                 remoteMeta = remote?.d?.first
                 report = remote?.d?.second
-                samples = emptyList()
+                samples = remote?.d?.third.orEmpty()
             }
             if (remoteDevices.isEmpty() && Cloud.active()) {
                 remoteDevices = withContext(Dispatchers.IO) {
-                    runCatching {
-                        Cloud.root()?.get()?.await()?.let { AnalyticsSync.parseDevices(it) }.orEmpty()
-                    }.getOrDefault(emptyList())
+                    runCatching { loadAccessibleDevices(c) }.getOrDefault(emptyList())
                 }
             }
             loading = false
@@ -204,41 +256,64 @@ class AnalyticsActivity : ComponentActivity() {
             }
             Text(
                 if (isLocal) "Аналитика · ${Cfg.name(c)}"
-                else "Аналитика · ${remoteMeta?.label ?: selectedDeviceKey}",
+                else "Аналитика · ${remoteMeta?.displayTitle ?: selectedDeviceKey}",
                 style = MaterialTheme.typography.titleLarge,
             )
             OriginLegend()
 
             Text("Устройство", style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            ) {
                 FilterChip(
                     selected = isLocal,
                     onClick = { selectedDeviceKey = "local" },
                     label = { Text("Этот телефон") },
                 )
-                remoteDevices.filter { it.key != AnalyticsSync.localDeviceKey(c) }.forEach { d ->
+                remoteDevices.filter { it.isFamily || it.key != AnalyticsSync.localDeviceKey(c) }.forEach { d ->
                     FilterChip(
-                        selected = selectedDeviceKey == d.key,
-                        onClick = { selectedDeviceKey = d.key },
-                        label = { Text(d.label.ifBlank { d.name }) },
+                        selected = selectedDeviceKey == d.selectionId,
+                        onClick = { selectedDeviceKey = d.selectionId },
+                        label = { Text(d.displayTitle) },
                     )
                 }
             }
             if (!Cloud.active()) {
                 Text(
-                    "Войдите через Google, чтобы видеть аналитику других своих устройств.",
+                    "Войдите через Google, чтобы видеть аналитику других своих и семейных устройств.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else if (!isLocal) {
-                val sync = remoteMeta?.lastSyncAt?.let {
-                    SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(it))
-                } ?: "нет"
+                val syncFmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
+                val sync = remoteMeta?.lastSyncAt?.let { syncFmt.format(Date(it)) } ?: "нет"
+                val liveLine = remoteLive?.let { lv ->
+                    val ageMin = ((System.currentTimeMillis() - lv.ts) / 60_000L).coerceAtLeast(0L)
+                    val tStr = lv.temp?.let { " · ${"%.1f".format(it)}°C" } ?: ""
+                    val chgStr = if (lv.charging) " · ⚡" else ""
+                    val staleNote = if (ageMin >= 30L) " (давно: ${ageMin} мин — устройство может быть выключено)" else ""
+                    "Текущие показания: ${lv.pct}%$tStr$chgStr · ${syncFmt.format(Date(lv.ts))}$staleNote"
+                }
+                val prefix = if (remoteMeta?.isFamily == true) "Семейный доступ (только чтение)" else "Удалённое устройство"
                 Text(
-                    "Удалённое устройство · последняя синхронизация: $sync · ${remoteMeta?.cal ?: ""}",
+                    "$prefix · последняя синхронизация: $sync · ${remoteMeta?.cal ?: ""}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (liveLine != null) {
+                    Text(
+                        liveLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else if (remoteMeta?.isFamily == true) {
+                    Text(
+                        "Устройство сейчас не в сети — показана сохранённая в облаке история.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (remoteMeta != null && !remoteMeta!!.caps.hasCurrent) {
                     Text(
                         "Для этого типа доступен только % (и связанные поля). Ток, ёмкость и SOH не имитируются.",
@@ -248,14 +323,28 @@ class AnalyticsActivity : ComponentActivity() {
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val rangeFmt = remember { SimpleDateFormat("dd.MM.yy", Locale("ru")) }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            ) {
                 ReportPeriod.entries.forEach { p ->
                     FilterChip(
-                        selected = period == p,
-                        onClick = { period = p },
+                        selected = !useCustomRange && period == p,
+                        onClick = { useCustomRange = false; period = p },
                         label = { Text(p.label) },
                     )
                 }
+                FilterChip(
+                    selected = useCustomRange,
+                    onClick = { showRangeDialog = true },
+                    label = {
+                        Text(
+                            if (useCustomRange) "${rangeFmt.format(Date(customFromMs))}–${rangeFmt.format(Date(customToMs))}"
+                            else "Период…"
+                        )
+                    },
+                )
             }
 
             if (loading) {

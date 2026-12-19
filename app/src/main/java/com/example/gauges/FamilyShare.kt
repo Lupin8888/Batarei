@@ -15,6 +15,7 @@ object FamilyShare {
     const val CONFIG_MEMBERS = "family/config/members"
     const val CONFIG_PEERS = "family/config/peers"
     const val LIVE_PATH = "family/live"
+    const val HISTORY_PATH = "family/history"
     private const val FOREIGN_PREFIX = "f/"
 
     val TELEMETRY_FIELDS = setOf(

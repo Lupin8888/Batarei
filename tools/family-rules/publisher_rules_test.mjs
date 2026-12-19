@@ -104,7 +104,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error("publisher_rules_test: FAIL", err);
-  process.exit(1);
-});
+main()
+  .then(() => import("./family_history_rules_test.mjs"))
+  .catch((err) => {
+    console.error("publisher_rules_test: FAIL", err);
+    process.exit(1);
+  });

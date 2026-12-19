@@ -114,6 +114,9 @@ object Cloud {
     fun root(): DatabaseReference? = uid()?.let { db().getReference("s").child(it) }
     /** Семейная витрина CURRENT (члены семьи; не личный /s). */
     fun familyLive(): DatabaseReference? = if (active()) db().getReference(FamilyShare.LIVE_PATH) else null
+    /** Семейная read-only проекция истории (члены семьи; не личный /s). */
+    fun familyHistory(ownerUid: String): DatabaseReference? =
+        if (active() && ownerUid.isNotBlank()) db().getReference(FamilyShare.HISTORY_PATH).child(ownerUid) else null
     /** Только свой узел membership — parent `/members` list read запрещён rules. */
     fun familyMembership(uid: String = uid().orEmpty()): DatabaseReference? =
         if (active() && uid.isNotBlank()) db().getReference(FamilyShare.CONFIG_MEMBERS).child(uid) else null

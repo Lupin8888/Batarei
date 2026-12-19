@@ -58,7 +58,7 @@ class ArcWidget : GlanceAppWidget() {
         val rawH = max(1, (size.height.value * d).toInt())
         val m = ArcRenderer.cappedRenderMetrics(rawW, rawH, d)
         val st = remember(revision) { WCfg.of(c, appId) }
-        val g = ArcRenderer.grid(m.widthPx, m.heightPx, m.density, st.scale)
+        val g = ArcRenderer.grid(m.widthPx, m.heightPx, m.density, st.scale, st.rowMode)
         val count = g.cols * g.rows
         val slots = remember(revision, count) { Slots.resolve(c, appId, count, Store.load(c)) }
         val bmp = ArcRenderer.render(c, m.widthPx, m.heightPx, g, slots, st, m.density)
@@ -107,10 +107,10 @@ object SizeCfg {
  * Настройки одного виджета. Если у виджета своих настроек нет, берутся общие из приложения.
  * Свои задаются из самого виджета: долгое нажатие → «Настройки» или касание круга → «Настройки виджета».
  */
-data class WSet(val scale: Float, val bgOn: Boolean, val bgAlpha: Float, val fsTemp: Float, val fsCharge: Float)
+data class WSet(val scale: Float, val bgOn: Boolean, val bgAlpha: Float, val fsTemp: Float, val fsCharge: Float, val rowMode: Int = 0)
 
 object WCfg {
-    private val styleKeys = listOf("circleScale", "bgOn", "bgAlpha", "fsTemp", "fsCharge")
+    private val styleKeys = listOf("circleScale", "bgOn", "bgAlpha", "fsTemp", "fsCharge", "rowMode")
 
     fun affects(id: Int, key: String) = key in styleKeys || styleKeys.any { k(it, id) == key }
 
@@ -128,7 +128,8 @@ object WCfg {
             p.getBoolean(k("bgOn", id), if (onLockScreen(c, id)) false else BgCfg.on(c)),   // на экране блокировки — без фона
             p.getFloat(k("bgAlpha", id), BgCfg.alpha(c)),
             p.getFloat(k("fsTemp", id), FontCfg.temp(c)),
-            p.getFloat(k("fsCharge", id), FontCfg.charge(c)))
+            p.getFloat(k("fsCharge", id), FontCfg.charge(c)),
+            p.getInt(k("rowMode", id), 0).coerceIn(0, 2))
     }
     /** Сохраняет только то, что поменяли в этом виджете; остальное продолжает идти из общих настроек. */
     fun save(c: Context, id: Int, old: WSet, s: WSet) = Cfg.p(c).edit().apply {
@@ -137,6 +138,7 @@ object WCfg {
         if (s.bgAlpha != old.bgAlpha) putFloat(k("bgAlpha", id), s.bgAlpha)
         if (s.fsTemp != old.fsTemp) putFloat(k("fsTemp", id), s.fsTemp)
         if (s.fsCharge != old.fsCharge) putFloat(k("fsCharge", id), s.fsCharge)
+        if (s.rowMode != old.rowMode) putInt(k("rowMode", id), s.rowMode.coerceIn(0, 2))
     }.apply()
     /** Общая настройка из приложения применяется ко всем виджетам: снимаем их личные значения этого параметра. */
     fun clearAll(c: Context, vararg keys: String) {
@@ -223,16 +225,22 @@ object ArcRenderer {
     /** Сетка кругов под размер виджета: круг фиксированного размера, число кругов — сколько влезет. */
     class Grid(val cols: Int, val rows: Int, val padX: Float, val padY: Float, val cw: Float, val ch: Float, val d: Float)
 
-    fun grid(w: Int, h: Int, dens: Float, scale: Float): Grid {
+    fun grid(w: Int, h: Int, dens: Float, scale: Float, rowMode: Int = 0): Grid {
         // Круг не может быть больше, чем позволяют высота и ширина виджета: иначе места считались бы
         // под крупный круг, а рисовался бы мелкий — кругов меньше, промежутки шире (ошибка 0.10–0.11 при 150 %).
-        val dia = SizeCfg.BASE_DP * dens * min(scale, SizeCfg.maxFit(w, h, dens))
+        val effectiveScale = if (rowMode == 2) min(scale, max(0.45f, (h / 1.41f) / (SizeCfg.BASE_DP * dens * 2f))) else scale
+        val dia = SizeCfg.BASE_DP * dens * min(effectiveScale, SizeCfg.maxFit(w, h, dens))
         val slotW = dia * 1.30f            // ширина места под круг (круг + зазор)
         val slotH = dia * 1.17f            // высота места: дуга + число снизу
         val padX = dia * 0.30f
         val padY = dia * 0.12f
         val cols = max(1, ((w - 2 * padX) / slotW).toInt())
-        val rows = max(1, ((h - 2 * padY) / slotH).toInt())
+        val autoRows = max(1, ((h - 2 * padY) / slotH).toInt())
+        val rows = when (rowMode) {
+            1 -> 1
+            2 -> 2
+            else -> autoRows
+        }
         val cw = (w - 2 * padX) / cols
         val ch = (h - 2 * padY) / rows
         // Размер из ползунка решает, сколько кругов поместится; сами круги затем занимают всё своё место,

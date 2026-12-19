@@ -57,7 +57,7 @@ class WidgetSettingsActivity : ComponentActivity() {
 
                     // предпросмотр: тот же рисовальщик, что и у виджета, в его текущем размере
                     val w = max(1, (wDp * dens).toInt()); val h = max(1, (hDp * dens).toInt())
-                    val g = ArcRenderer.grid(w, h, dens, st.scale)
+                    val g = ArcRenderer.grid(w, h, dens, st.scale, st.rowMode)
                     val bmp = remember(st) {
                         ArcRenderer.render(this@WidgetSettingsActivity, w, h, g,
                             Slots.resolve(this@WidgetSettingsActivity, id, g.cols * g.rows, data), st)
@@ -70,11 +70,21 @@ class WidgetSettingsActivity : ComponentActivity() {
                             contentScale = ContentScale.Fit)
                         Text("Сейчас: ${g.cols}×${g.rows}, кругов ${g.cols * g.rows}. Размер виджета ${wDp}×${hDp} dp.",
                             style = MaterialTheme.typography.bodySmall)
+                        Text("Ряды", style = MaterialTheme.typography.bodyMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(0 to "Авто", 1 to "1 ряд", 2 to "2 ряда").forEach { (mode, label) ->
+                                if (st.rowMode == mode) {
+                                    Button({ val n = st.copy(rowMode = mode); st = n; save() }) { Text(label) }
+                                } else {
+                                    OutlinedButton({ val n = st.copy(rowMode = mode); st = n; save() }) { Text(label) }
+                                }
+                            }
+                        }
                         // те же настройки и в том же порядке, что в приложении; ползунок размера ограничен тем, что помещается
-                        val fit = SizeCfg.maxFit(w, h, dens).coerceIn(0.61f, SizeCfg.MAX)
+                        val fit = SizeCfg.maxFit(w, h, dens).coerceIn(0.45f, SizeCfg.MAX)
                         CircleControls(st, fit,
                             if (fit < SizeCfg.MAX) "Больше ${(fit * 100).roundToInt()} % не помещается по высоте. Растяните виджет вниз — круги станут крупнее." else null,
-                            { st = it }, { st = it; save() })
+                            { st = it }, { st = it; save() }, minScale = 0.45f)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton({
                                 WCfg.reset(this@WidgetSettingsActivity, id)

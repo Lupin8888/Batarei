@@ -7,6 +7,10 @@ import com.example.gauges.shared.fbKey
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.ServerValue
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.Executors
 
 /**
@@ -95,6 +99,13 @@ object AnalyticsSync {
         )
         try {
             Cloud.root()?.child(PATH)?.child("devices")?.child(key)?.child("meta")?.setValue(payload)
+            if (Cloud.familyMemberConfirmed) {
+                val uid = Cloud.uid()
+                if (uid != null) {
+                    val famMeta = payload + ("ownerUid" to uid)
+                    Cloud.familyHistory(uid)?.child(key)?.child("meta")?.setValue(famMeta)
+                }
+            }
         } catch (_: Exception) { }
     }
 
@@ -136,6 +147,12 @@ object AnalyticsSync {
             try {
                 val ref = Cloud.root()?.child(PATH)?.child("devices")?.child(key)?.child("charges")?.child(sid)
                 ref?.setValue(payload)?.addOnSuccessListener { ack(c, sid) }
+                if (Cloud.familyMemberConfirmed) {
+                    val uid = Cloud.uid()
+                    if (uid != null) {
+                        Cloud.familyHistory(uid)?.child(key)?.child("charges")?.child(sid)?.setValue(payload)
+                    }
+                }
             } catch (_: Exception) { }
         }
     }
@@ -225,12 +242,94 @@ object AnalyticsSync {
             "points" to points.takeLast(maxPoints),
             "updatedAt" to ServerValue.TIMESTAMP,
         )
+        val dailyBuckets = buildDailySeriesBuckets(sorted, maxPointsPerDay = 24)
         io.execute {
             try {
-                Cloud.root()?.child(PATH)?.child("devices")?.child(key)
-                    ?.child("series")?.child("overview")?.setValue(payload)
+                val devRef = Cloud.root()?.child(PATH)?.child("devices")?.child(key)
+                devRef?.child("series")?.child("overview")?.setValue(payload)
+                val daysRef = devRef?.child("days")
+                for ((dayKey, dayPayload) in dailyBuckets) {
+                    daysRef?.child(dayKey)?.setValue(dayPayload + ("updatedAt" to ServerValue.TIMESTAMP))
+                }
+                if (Cloud.familyMemberConfirmed) {
+                    val uid = Cloud.uid()
+                    val famDays = uid?.let { Cloud.familyHistory(it)?.child(key)?.child("days") }
+                    for ((dayKey, dayPayload) in dailyBuckets) {
+                        famDays?.child(dayKey)?.setValue(dayPayload + ("updatedAt" to ServerValue.TIMESTAMP))
+                    }
+                    uid?.let { Cloud.familyHistory(it)?.child(key)?.child("meta")?.child("lastSyncAt")?.setValue(ServerValue.TIMESTAMP) }
+                }
             } catch (_: Exception) { }
         }
+    }
+
+    /** Группирует замеры в суточные бакеты `yyyy-MM-dd` (без перезаписи прошлых дней). */
+    fun buildDailySeriesBuckets(
+        samples: List<BatterySample>,
+        maxPointsPerDay: Int = 24,
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ): Map<String, Map<String, Any?>> {
+        if (samples.isEmpty()) return emptyMap()
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { this.timeZone = timeZone }
+        val byDay = samples.sortedBy { it.ts }.groupBy { fmt.format(Date(it.ts)) }
+        val out = LinkedHashMap<String, Map<String, Any?>>(byDay.size)
+        for ((dayKey, daySamples) in byDay) {
+            val sorted = daySamples.sortedBy { it.ts }
+            val points: List<Map<String, Any?>>
+            if (sorted.size <= maxPointsPerDay) {
+                // Keep original ticks when the day is already within the cap.
+                points = sorted.map { s ->
+                    mapOf(
+                        "t" to s.ts,
+                        "pct" to s.pct,
+                        "tmin" to s.tempC,
+                        "tmax" to s.tempC,
+                        "plug" to s.plugged,
+                    )
+                }
+            } else {
+                val step = ((sorted.last().ts - sorted.first().ts) / maxPointsPerDay.coerceAtLeast(1)).coerceAtLeast(60_000L)
+                val downsampled = ArrayList<Map<String, Any?>>(maxPointsPerDay)
+                var bucketStart = sorted.first().ts
+                var last: BatterySample? = null
+                var tMin = Double.POSITIVE_INFINITY
+                var tMax = Double.NEGATIVE_INFINITY
+                fun flush(endTs: Long) {
+                    val s = last ?: return
+                    downsampled += mapOf(
+                        "t" to endTs,
+                        "pct" to s.pct,
+                        "tmin" to tMin.takeIf { it.isFinite() },
+                        "tmax" to tMax.takeIf { it.isFinite() },
+                        "plug" to s.plugged,
+                    )
+                    tMin = Double.POSITIVE_INFINITY
+                    tMax = Double.NEGATIVE_INFINITY
+                }
+                for (s in sorted) {
+                    while (s.ts >= bucketStart + step && last != null) {
+                        flush(bucketStart + step)
+                        bucketStart += step
+                    }
+                    last = s
+                    s.tempC?.let {
+                        if (it < tMin) tMin = it
+                        if (it > tMax) tMax = it
+                    }
+                }
+                flush(sorted.last().ts)
+                points = downsampled
+            }
+            out[dayKey] = mapOf(
+                "schemaVer" to SCHEMA,
+                "day" to dayKey,
+                "from" to sorted.first().ts,
+                "to" to sorted.last().ts,
+                "n" to points.size,
+                "points" to points.takeLast(maxPointsPerDay),
+            )
+        }
+        return out
     }
 
     fun publishNightWindows(c: Context, windows: List<NightDrainWindow>) {
@@ -240,24 +339,27 @@ object AnalyticsSync {
         io.execute {
             try {
                 val root = Cloud.root()?.child(PATH)?.child("devices")?.child(key)?.child("nights") ?: return@execute
+                val famRoot = if (Cloud.familyMemberConfirmed) {
+                    Cloud.uid()?.let { Cloud.familyHistory(it)?.child(key)?.child("nights") }
+                } else null
                 for (w in recent) {
                     val id = "${w.startTs}"
-                    root.child(id).setValue(
-                        mapOf(
-                            "schemaVer" to SCHEMA,
-                            "start" to w.startTs,
-                            "end" to w.endTs,
-                            "min" to w.durationMin,
-                            "pct0" to w.pct0,
-                            "pct1" to w.pct1,
-                            "rate" to w.drainPctPerHour,
-                            "mahDrop" to w.mahDrop,
-                            "deepSleep" to w.deepSleepRatio,
-                            "rating" to w.rating,
-                            "tmin" to w.tmin,
-                            "tmax" to w.tmax,
-                        ),
+                    val row = mapOf(
+                        "schemaVer" to SCHEMA,
+                        "start" to w.startTs,
+                        "end" to w.endTs,
+                        "min" to w.durationMin,
+                        "pct0" to w.pct0,
+                        "pct1" to w.pct1,
+                        "rate" to w.drainPctPerHour,
+                        "mahDrop" to w.mahDrop,
+                        "deepSleep" to w.deepSleepRatio,
+                        "rating" to w.rating,
+                        "tmin" to w.tmin,
+                        "tmax" to w.tmax,
                     )
+                    root.child(id).setValue(row)
+                    famRoot?.child(id)?.setValue(row)
                 }
             } catch (_: Exception) { }
         }
@@ -312,8 +414,8 @@ object AnalyticsSync {
                 }
                 val nights = BatteryAnalytics.detectNightDrain(samples)
                 publishNightWindows(app, nights)
-                val daySamples = samples.filter { it.ts >= now - 86_400_000L }
-                publishSeries(app, if (daySamples.size >= 2) daySamples else samples.takeLast(200))
+                val weekSamples = samples.filter { it.ts >= now - 7L * 86_400_000L }
+                publishSeries(app, if (weekSamples.size >= 2) weekSamples else samples.takeLast(200))
 
                 val obsHistory = buildObservations(charges, nights)
                 val latest = obsHistory.lastOrNull() ?: return@execute
@@ -391,11 +493,30 @@ object AnalyticsSync {
         val caps: DeviceTelemetryCapabilities,
         val lastSyncAt: Long?,
         val updatedAt: Long?,
-    )
+        val ownerUid: String? = null,
+        val isFamily: Boolean = false,
+    ) {
+        val selectionId: String get() = if (isFamily && !ownerUid.isNullOrBlank()) "family:$ownerUid:$key" else "own:$key"
+        val displayTitle: String
+            get() {
+                val base = label.ifBlank { name }
+                return if (isFamily && owner.isNotBlank()) "$base · $owner" else base
+            }
+    }
 
     fun parseDevices(s: DataSnapshot): List<RemoteDevice> {
         val root = s.child(PATH).child("devices")
         if (!root.exists()) return emptyList()
+        return parseDeviceNodes(root, ownerUid = null, isFamily = false)
+    }
+
+    /** Парсит устройства из read-only семейной истории `/family/history/{ownerUid}`. */
+    fun parseFamilyHistoryDevices(ownerUid: String, ownerSnap: DataSnapshot): List<RemoteDevice> {
+        if (!ownerSnap.exists() || ownerUid.isBlank()) return emptyList()
+        return parseDeviceNodes(ownerSnap, ownerUid = ownerUid, isFamily = true)
+    }
+
+    private fun parseDeviceNodes(root: DataSnapshot, ownerUid: String?, isFamily: Boolean): List<RemoteDevice> {
         return root.children.mapNotNull { d ->
             val meta = d.child("meta")
             if (!meta.exists()) return@mapNotNull null
@@ -424,8 +545,10 @@ object AnalyticsSync {
                 lastSyncAt = meta.child("lastSyncAt").getValue(Long::class.java)
                     ?: meta.child("updatedAt").getValue(Long::class.java),
                 updatedAt = meta.child("updatedAt").getValue(Long::class.java),
+                ownerUid = ownerUid ?: meta.child("ownerUid").getValue(String::class.java),
+                isFamily = isFamily,
             )
-        }.sortedBy { it.label.lowercase() }
+        }.sortedBy { it.displayTitle.lowercase() }
     }
 
     fun parseCharges(deviceSnap: DataSnapshot): List<ChargeRecord> {
@@ -454,5 +577,104 @@ object AnalyticsSync {
         return node.children.mapNotNull { p ->
             p.children.associate { it.key!! to it.value }.takeIf { it.isNotEmpty() }
         }
+    }
+
+    /** Читает историю точек `% / °C` из суточных бакетов `days/{day}` (с fallback на `series/overview`) за `[fromMs..toMs]`. */
+    fun parseDailySamples(deviceSnap: DataSnapshot, fromMs: Long, toMs: Long): List<BatterySample> {
+        val daysNode = deviceSnap.child("days")
+        val buckets = LinkedHashMap<String, Map<String, Any?>>()
+        if (daysNode.exists()) {
+            for (dayChild in daysNode.children) {
+                val dayKey = dayChild.key ?: continue
+                val pts = dayChild.child("points").children.mapNotNull { p ->
+                    p.children.associate { it.key!! to it.value }.takeIf { it.isNotEmpty() }
+                }
+                if (pts.isNotEmpty()) buckets[dayKey] = mapOf("day" to dayKey, "points" to pts)
+            }
+        }
+        val fromBuckets = parseDailySamplesFromBuckets(buckets, fromMs, toMs)
+        if (fromBuckets.isNotEmpty()) return fromBuckets
+        val fallbackPts = parseSeries(deviceSnap)
+        return if (fallbackPts.isEmpty()) emptyList()
+        else parseDailySamplesFromBuckets(mapOf("overview" to mapOf("points" to fallbackPts)), fromMs, toMs)
+    }
+
+    /** Чистая функция восстановления `BatterySample` из суточных бакетов за произвольный период. */
+    @Suppress("UNCHECKED_CAST")
+    fun parseDailySamplesFromBuckets(
+        buckets: Map<String, Map<String, Any?>>,
+        fromMs: Long,
+        toMs: Long,
+    ): List<BatterySample> {
+        val lo = minOf(fromMs, toMs)
+        val hi = maxOf(fromMs, toMs)
+        val out = ArrayList<BatterySample>()
+        for (bucket in buckets.values) {
+            val pts = bucket["points"] as? Iterable<*> ?: continue
+            for (item in pts) {
+                val m = item as? Map<*, *> ?: continue
+                val ts = (m["t"] as? Number)?.toLong() ?: continue
+                if (ts !in lo..hi) continue
+                val pct = (m["pct"] as? Number)?.toInt() ?: continue
+                val tMax = (m["tmax"] as? Number)?.toDouble()
+                val tMin = (m["tmin"] as? Number)?.toDouble()
+                val temp = tMax ?: tMin
+                val plugged = m["plug"] as? Boolean ?: false
+                out += BatterySample(
+                    ts = ts, el = 0L, up = 0L, ev = "sync", pct = pct,
+                    tempDc = temp?.let { kotlin.math.round(it * 10.0).toInt() },
+                    mv = null, plug = if (plugged) 1 else 0,
+                    st = if (plugged) 2 else 3, cur = null, cc = null, cyc = null, scr = 0, dnd = 0,
+                )
+            }
+        }
+        return out.sortedBy { it.ts }
+    }
+
+    /** Читает сохранённые ночные окна `nights/{id}` за `[fromMs..toMs]`. */
+    fun parseNights(deviceSnap: DataSnapshot, fromMs: Long, toMs: Long): List<NightDrainWindow> {
+        val node = deviceSnap.child("nights")
+        if (!node.exists()) return emptyList()
+        val raw = LinkedHashMap<String, Map<String, Any?>>()
+        for (n in node.children) {
+            val id = n.key ?: continue
+            val m = n.children.associate { it.key!! to it.value }
+            if (m.isNotEmpty()) raw[id] = m
+        }
+        return parseNightsFromMap(raw, fromMs, toMs)
+    }
+
+    fun parseNightsFromMap(
+        raw: Map<String, Map<String, Any?>>,
+        fromMs: Long,
+        toMs: Long,
+    ): List<NightDrainWindow> {
+        val lo = minOf(fromMs, toMs)
+        val hi = maxOf(fromMs, toMs)
+        return raw.values.mapNotNull { m ->
+            val start = (m["start"] as? Number)?.toLong() ?: return@mapNotNull null
+            val end = (m["end"] as? Number)?.toLong() ?: return@mapNotNull null
+            if (end < lo || start > hi) return@mapNotNull null
+            val pct0 = (m["pct0"] as? Number)?.toInt() ?: return@mapNotNull null
+            val pct1 = (m["pct1"] as? Number)?.toInt() ?: return@mapNotNull null
+            val rate = (m["rate"] as? Number)?.toDouble() ?: return@mapNotNull null
+            val minDur = (m["min"] as? Number)?.toInt() ?: ((end - start) / 60_000L).toInt().coerceAtLeast(1)
+            NightDrainWindow(
+                startTs = start,
+                endTs = end,
+                durationMin = minDur,
+                pct0 = pct0,
+                pct1 = pct1,
+                pctDrop = (pct0 - pct1).coerceAtLeast(0),
+                drainPctPerHour = rate,
+                mahDrop = (m["mahDrop"] as? Number)?.toInt(),
+                deepSleepRatio = (m["deepSleep"] as? Number)?.toDouble(),
+                screenOnRatio = 0.0,
+                dndRatio = 0.0,
+                tmin = (m["tmin"] as? Number)?.toDouble(),
+                tmax = (m["tmax"] as? Number)?.toDouble(),
+                rating = (m["rating"] as? String) ?: "—",
+            )
+        }.sortedByDescending { it.startTs }
     }
 }

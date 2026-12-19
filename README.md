@@ -25,7 +25,7 @@ CI использует временную подпись и проверяет 
 
 Телефон слушает открытый для чтения узел Firebase /app и сравнивает code со своим versionCode. Пользователь скачивает APK и подтверждает установку. APK часов вложен в assets/watch.apk. Телефон отправляет его по Data Layer, когда версия часов ниже wearVersionCode.
 
-Команда python3 tools/publish.py <apk> выполняет локальную проверку. Для выпуска с ротацией оператор использует APK из tools/build_rotated_release.py, задаёт BATAREI_PREVIOUS_CERT_SHA256 и BATAREI_RELEASE_CERT_SHA256 из доверенных источников, BATAREI_UPLOADER_URL и BATAREI_UPLOADER_TOKEN, затем явно добавляет --publish. Публикация требует актуального развёртывания загрузчика и соответствующего firebase.properties. Условия допуска приведены в инструкции выпуска.
+Команда python3 tools/publish.py <apk> выполняет локальную проверку. Штатный same-cert выпуск: задайте BATAREI_RELEASE_CERT_SHA256 (отпечаток действующего сертификата), BATAREI_UPLOADER_URL и BATAREI_UPLOADER_TOKEN, затем --publish. Для выпуска с ротацией дополнительно задайте отличный BATAREI_PREVIOUS_CERT_SHA256 и используйте APK из tools/build_rotated_release.py. Публикация требует актуального развёртывания загрузчика и соответствующего firebase.properties. Условия допуска приведены в инструкции выпуска.
 
 ## Apps Script и Firebase
 

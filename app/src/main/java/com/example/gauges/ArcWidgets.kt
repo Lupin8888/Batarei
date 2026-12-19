@@ -228,8 +228,11 @@ object ArcRenderer {
     fun grid(w: Int, h: Int, dens: Float, scale: Float, rowMode: Int = 0): Grid {
         // Круг не может быть больше, чем позволяют высота и ширина виджета: иначе места считались бы
         // под крупный круг, а рисовался бы мелкий — кругов меньше, промежутки шире (ошибка 0.10–0.11 при 150 %).
-        val effectiveScale = if (rowMode == 2) min(scale, max(0.45f, (h / 1.41f) / (SizeCfg.BASE_DP * dens * 2f))) else scale
-        val dia = SizeCfg.BASE_DP * dens * min(effectiveScale, SizeCfg.maxFit(w, h, dens))
+        val dia = if (rowMode == 2) {
+            SizeCfg.BASE_DP * dens * scale.coerceAtLeast(0.45f)
+        } else {
+            SizeCfg.BASE_DP * dens * min(scale, SizeCfg.maxFit(w, h, dens))
+        }
         val slotW = dia * 1.30f            // ширина места под круг (круг + зазор)
         val slotH = dia * 1.17f            // высота места: дуга + число снизу
         val padX = dia * 0.30f
@@ -242,10 +245,9 @@ object ArcRenderer {
             else -> autoRows
         }
         val cw = (w - 2 * padX) / cols
-        val ch = (h - 2 * padY) / rows
-        // Размер из ползунка решает, сколько кругов поместится; сами круги затем занимают всё своё место,
-        // чтобы не оставалось пустых полос сверху и снизу (в 0.14 при 160 % круг занимал полстроки).
-        return Grid(cols, rows, padX, padY, cw, ch, min(cw * 0.82f, ch * 0.86f))
+        val ch = if (rowMode == 2) max(1f, (h - 2 * padY) / 2f) else (h - 2 * padY) / rows
+        val circleDia = if (rowMode == 2) min(cw * 0.82f, max(dia * 0.86f, ch * 0.86f)) else min(cw * 0.82f, ch * 0.86f)
+        return Grid(cols, rows, padX, padY, cw, ch, circleDia)
     }
 
     fun render(c: Context, w: Int, h: Int, g: Grid, slots: List<Gauge?>, st: WSet, dens: Float = c.resources.displayMetrics.density): Bitmap {

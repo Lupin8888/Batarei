@@ -80,10 +80,11 @@ class WidgetSettingsActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        // те же настройки и в том же порядке, что в приложении; ползунок размера ограничен тем, что помещается
-                        val fit = SizeCfg.maxFit(w, h, dens).coerceIn(0.45f, SizeCfg.MAX)
+                        // те же настройки и в том же порядке, что в приложении; в режиме «2 ряда» верх ползунка открыт для увеличения кругов
+                        val fit = if (st.rowMode == 2) SizeCfg.MAX else SizeCfg.maxFit(w, h, dens).coerceIn(0.45f, SizeCfg.MAX)
                         CircleControls(st, fit,
-                            if (fit < SizeCfg.MAX) "Больше ${(fit * 100).roundToInt()} % не помещается по высоте. Растяните виджет вниз — круги станут крупнее." else null,
+                            if (st.rowMode == 2) "Принудительно 2 ряда: можно увеличивать размер кругов (при крупном масштабе колонок станет меньше)."
+                            else if (fit < SizeCfg.MAX) "Больше ${(fit * 100).roundToInt()} % не помещается по высоте. Растяните виджет вниз — круги станут крупнее." else null,
                             { st = it }, { st = it; save() }, minScale = 0.45f)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton({

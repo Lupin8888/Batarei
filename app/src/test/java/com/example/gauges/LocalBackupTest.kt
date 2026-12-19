@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import com.example.gauges.shared.CirclePreferences
 import com.example.gauges.shared.Gauge
@@ -45,7 +46,7 @@ class LocalBackupTest {
             .putStringSet("analyticsDeviceKeyAliases", setOf("ZF8", "SGZF8UNik"))
             .putString("statusIcon", StatusIcon.BOTH)
             .putBoolean(Journal.KEY, true)
-            .putString("chargeCal", Charges.Cal(1000, 1, listOf(0.99, 1.00, 1.01), 0, "fp-test").toJson().toString())
+            .putString("chargeCal", Charges.Cal(1000, 1, listOf(0.99, 1.00, 1.01), 0, Build.FINGERPRINT).toJson().toString())
             .commit()
 
         CalibrationPassport.recordAccept(c, 1000, 1, 1.00, listOf(0.99, 1.00, 1.01), "auto", "мкА ×1,00")

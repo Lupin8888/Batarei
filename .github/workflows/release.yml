@@ -1,0 +1,202 @@
+name: Release Signed Batarei APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_ota:
+        description: "Publish to batarei-apk Releases and update live Firebase /app (false = dry-run signed candidate only)"
+        type: boolean
+        required: true
+        default: false
+      notes:
+        description: "Release notes shown in OTA notification"
+        type: string
+        required: false
+        default: ""
+      run_staging_rules_test:
+        description: "Verify least-privilege publisher isolation (/app, /s, /g, /cars) in RTDB emulator"
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  group: batarei-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager" ]; then
+            sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          fi
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-35' 'build-tools;34.0.0' 'build-tools;35.0.0'
+
+      - name: Decode clean signing kit & optional config
+        env:
+          BATAREI_KEYSTORE_B64: ${{ secrets.BATAREI_KEYSTORE_B64 }}
+          BATAREI_LINEAGE_B64: ${{ secrets.BATAREI_LINEAGE_B64 }}
+          BATAREI_FIREBASE_PROPERTIES_B64: ${{ secrets.BATAREI_FIREBASE_PROPERTIES_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BATAREI_KEYSTORE_B64" ]; then
+            echo "ERROR: BATAREI_KEYSTORE_B64 secret is missing in environment 'production'"
+            exit 1
+          fi
+          printf '%s' "$BATAREI_KEYSTORE_B64" | base64 --decode > /tmp/batarei-release.p12
+          echo "BATAREI_KEYSTORE=/tmp/batarei-release.p12" >> "$GITHUB_ENV"
+          if [ -n "$BATAREI_LINEAGE_B64" ]; then
+            printf '%s' "$BATAREI_LINEAGE_B64" | base64 --decode > /tmp/batarei-lineage.bin
+            echo "BATAREI_LINEAGE=/tmp/batarei-lineage.bin" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=v3_rotated" >> "$GITHUB_ENV"
+          else
+            echo "SIGNING_MODE=clean_new_key" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$BATAREI_FIREBASE_PROPERTIES_B64" ]; then
+            printf '%s' "$BATAREI_FIREBASE_PROPERTIES_B64" | base64 --decode > firebase.properties
+            echo "HAS_FIREBASE_PROPS=true" >> "$GITHUB_ENV"
+          else
+            echo "HAS_FIREBASE_PROPS=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Targeted regression tests (LocalBackup & WidgetRecovery)
+        env:
+          BATAREI_STORE_PASSWORD: ${{ secrets.BATAREI_STORE_PASSWORD }}
+          BATAREI_KEY_ALIAS: ${{ secrets.BATAREI_KEY_ALIAS }}
+          BATAREI_KEY_PASSWORD: ${{ secrets.BATAREI_KEY_PASSWORD }}
+        run: |
+          ./gradlew --no-daemon --console=plain             -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"             -Dorg.gradle.workers.max=2             :app:testReleaseUnitTest             --tests com.example.gauges.LocalBackupTest             --tests com.example.gauges.WidgetRecoveryTest
+
+      - name: Staging RTDB emulator proof (least-privilege publisher /app, /s, /g, /cars)
+        if: ${{ inputs.run_staging_rules_test }}
+        run: |
+          npm --prefix tools/family-rules install
+          npx --yes firebase-tools@13 emulators:exec --only database             "node tools/family-rules/publisher_rules_test.mjs"
+
+      - name: Build signed phone and embedded Wear release APKs
+        env:
+          BATAREI_STORE_PASSWORD: ${{ secrets.BATAREI_STORE_PASSWORD }}
+          BATAREI_KEY_ALIAS: ${{ secrets.BATAREI_KEY_ALIAS }}
+          BATAREI_KEY_PASSWORD: ${{ secrets.BATAREI_KEY_PASSWORD }}
+          BATAREI_PREVIOUS_CERT_SHA256: ${{ secrets.BATAREI_PREVIOUS_CERT_SHA256 }}
+          BATAREI_RELEASE_CERT_SHA256: ${{ secrets.BATAREI_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-out
+          if [ "$SIGNING_MODE" = "v3_rotated" ]; then
+            python3 tools/build_rotated_release.py               --build-tools "$ANDROID_HOME/build-tools/35.0.0"               --lineage "$BATAREI_LINEAGE"               --previous-cert "$BATAREI_PREVIOUS_CERT_SHA256"               --cert-sha256 "$BATAREI_RELEASE_CERT_SHA256"               --output-dir release-out/rot
+            cp release-out/rot/batarei-phone-rotated.apk release-out/phone-signed.apk
+            cp release-out/rot/batarei-wear-rotated.apk release-out/wear-signed.apk
+          else
+            ./gradlew --no-daemon --console=plain               -Dorg.gradle.jvmargs="-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"               -Dorg.gradle.workers.max=2               :app:assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk release-out/phone-signed.apk
+            cp wear/build/outputs/apk/release/wear-release.apk release-out/wear-signed.apk
+          fi
+
+      - name: Acceptance gate (aapt2, apksigner, verify_apks, widget receivers)
+        env:
+          BATAREI_RELEASE_CERT_SHA256: ${{ secrets.BATAREI_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          PHONE="release-out/phone-signed.apk"
+          WEAR="release-out/wear-signed.apk"
+          BADGING="$("$BT/aapt2" dump badging "$PHONE")"
+          VCODE="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)"
+          VNAME="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)"
+          WCODE="$(sed -n 's/^wearVersionCode=//p' gradle.properties)"
+          WNAME="$(sed -n 's/^wearVersionName=//p' gradle.properties)"
+          OUT_PHONE="release-out/batarei-phone-v${VNAME}-code${VCODE}.apk"
+          OUT_WEAR="release-out/batarei-watch-v${WNAME}-code${WCODE}.apk"
+          cp "$PHONE" "$OUT_PHONE"
+          cp "$WEAR" "$OUT_WEAR"
+          PHONE_SHA="$(sha256sum "$OUT_PHONE" | awk '{print $1}')"
+          WEAR_SHA="$(sha256sum "$OUT_WEAR" | awk '{print $1}')"
+          PHONE_BYTES="$(stat -c %s "$OUT_PHONE")"
+
+          python3 tools/verify_apks.py "$OUT_PHONE"             --build-tools "$BT"             --phone "$VCODE" "$VNAME"             --wear "$WCODE" "$WNAME"             --wear-apk "$OUT_WEAR"             --cert-sha256 "$BATAREI_RELEASE_CERT_SHA256"
+
+          {
+            echo "=== RELEASE CANDIDATE ==="
+            echo "COMMIT=${GITHUB_SHA}"
+            echo "SIGNING_MODE=${SIGNING_MODE}"
+            echo "HAS_FIREBASE_PROPS=${HAS_FIREBASE_PROPS}"
+            echo "PHONE_VERSION=${VNAME} (code ${VCODE})"
+            echo "WEAR_VERSION=${WNAME} (code ${WCODE})"
+            echo "PHONE_BYTES=${PHONE_BYTES}"
+            echo "PHONE_SHA256=${PHONE_SHA}"
+            echo "WEAR_SHA256=${WEAR_SHA}"
+            echo ""
+            echo "=== APKSIGNER VERIFY ==="
+            "$BT/apksigner" verify --verbose --print-certs "$OUT_PHONE"
+            echo ""
+            echo "=== WIDGET RECEIVERS & CORE SERVICES ==="
+            "$BT/aapt2" dump xmltree "$OUT_PHONE" --file AndroidManifest.xml | grep -E "ArcReceiver2x1|ArcReceiver2x2|ArcReceiver4x1|ArcReceiver4x2|ArcReceiverLine|BatteryWidgetReceiver|LiveService|BootReceiver|WatchListenerService"
+          } | tee release-out/verify-report.txt
+
+          for comp in ArcReceiver2x1 ArcReceiver2x2 ArcReceiver4x1 ArcReceiver4x2 ArcReceiverLine BatteryWidgetReceiver LiveService; do
+            grep -q "$comp" release-out/verify-report.txt
+          done
+
+          TAG="v${VNAME}-code${VCODE}"
+          PUB_URL="https://github.com/Lupin8888/batarei-apk/releases/download/${TAG}/batarei-phone-v${VNAME}-code${VCODE}.apk"
+          python3 tools/publish_firebase_app.py             --apk "$OUT_PHONE" --code "$VCODE" --name "$VNAME"             --url "$PUB_URL" --notes "${{ inputs.notes }}" --dry-run | tee release-out/manifest.json
+
+          {
+            echo "VCODE=${VCODE}"
+            echo "VNAME=${VNAME}"
+            echo "TAG=${TAG}"
+            echo "OUT_PHONE=${OUT_PHONE}"
+            echo "OUT_WEAR=${OUT_WEAR}"
+            echo "PUB_URL=${PUB_URL}"
+          } >> "$GITHUB_ENV"
+
+      - name: Publish to APK-only GitHub Releases and Firebase /app (ONLY when publish_ota=true)
+        if: ${{ inputs.publish_ota }}
+        env:
+          GH_TOKEN: ${{ secrets.BATAREI_PUBLIC_RELEASE_TOKEN }}
+          BATAREI_FIREBASE_DB_URL: ${{ secrets.BATAREI_FIREBASE_DB_URL }}
+          BATAREI_FIREBASE_API_KEY: ${{ secrets.BATAREI_FIREBASE_API_KEY }}
+          BATAREI_PUBLISHER_EMAIL: ${{ secrets.BATAREI_PUBLISHER_EMAIL }}
+          BATAREI_PUBLISHER_PASSWORD: ${{ secrets.BATAREI_PUBLISHER_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_FIREBASE_PROPS" != "true" ]; then
+            echo "ERROR: Live OTA requires BATAREI_FIREBASE_PROPERTIES_B64 in production secrets"
+            exit 1
+          fi
+          gh release create "$TAG" "$OUT_PHONE" "$OUT_WEAR" release-out/manifest.json             -R Lupin8888/batarei-apk             --title "Batarei ${VNAME} (code ${VCODE})"             --notes "${{ inputs.notes || 'Signed APK-only release' }}"
+          python3 tools/publish_firebase_app.py             --apk "$OUT_PHONE" --code "$VCODE" --name "$VNAME"             --url "$PUB_URL" --notes "${{ inputs.notes }}"
+
+      - name: Cleanup sensitive temp files
+        if: always()
+        run: rm -f /tmp/batarei-release.p12 /tmp/batarei-lineage.bin firebase.properties
+
+      - name: Upload signed candidate & verification report
+        uses: actions/upload-artifact@v4
+        with:
+          name: batarei-signed-candidate
+          path: |
+            release-out/batarei-phone-*.apk
+            release-out/batarei-watch-*.apk
+            release-out/verify-report.txt
+            release-out/manifest.json
+          retention-days: 14

@@ -134,23 +134,23 @@ object Owners {
     /**
      * Цвет значка чужого владельца. Источник — badgeColor, который его приложение
      * уже публикует в family live после выбора в настройках. Время телеметрии не участвует.
-     * Если строки расходятся, смена цвета на той же строке считается новым выбором;
-     * повторная публикация старого цвета с новым ts цвет не меняет.
+     * Store хранит уже окрашенные строки: badgeColor там равен показанному цвету,
+     * а не последней публикации устройства. Сравнивать нужно с lastPublished.
+     * Повторная публикация старого цвета с новым ts показанный цвет не меняет.
      */
     fun markingColor(
         owner: String,
         rows: List<Gauge>,
-        previousRows: List<Gauge>,
+        lastPublished: Map<String, Int>,
         shownColor: Int,
     ): Int {
         val foreign = rows.filter { it.owner == owner && it.stableName.startsWith("f/") && it.badgeColor != 0 }
         if (foreign.isEmpty()) return shownColor
         val colors = foreign.map { it.badgeColor }.distinct()
         if (colors.size == 1) return colors.single()
-        val previous = previousRows.associateBy { it.stableName }
         val changed = foreign.mapNotNull { row ->
-            val before = previous[row.stableName] ?: return@mapNotNull null
-            row.badgeColor.takeIf { before.badgeColor != 0 && before.badgeColor != row.badgeColor }
+            val before = lastPublished[row.stableName] ?: return@mapNotNull null
+            row.badgeColor.takeIf { before != 0 && before != row.badgeColor }
         }.distinct()
         if (changed.size == 1) return changed.single()
         return shownColor

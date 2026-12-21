@@ -326,6 +326,8 @@ class LiveService : Service() {
     private var familyPeers: Set<String> = emptySet()
     private var familyPeersListener: Pair<DatabaseReference, ValueEventListener>? = null
     private val familyLiveByOwner = linkedMapOf<String, List<FamilyShare.Snapshot>>()
+    /** Последний badgeColor, который устройство само опубликовало. Store хранит уже показанный цвет. */
+    private val lastPublishedBadge = mutableMapOf<String, Int>()
     private val familyPeerListeners = linkedMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
     private var attachedUid: String? = null
     private var devicesSnap: DataSnapshot? = null
@@ -897,7 +899,7 @@ class LiveService : Service() {
             val syncedOwners = (own + owners).toMutableMap()
             for (owner in pack.rows.map { it.owner }.filter { it.isNotEmpty() && it != Cfg.ownerKey(c) }.distinct()) {
                 val shownColor = shown[owner] ?: syncedOwners[owner]?.color ?: 0
-                val color = Owners.markingColor(owner, pack.rows, previous, shownColor)
+                val color = Owners.markingColor(owner, pack.rows, lastPublishedBadge, shownColor)
                 if (color == 0) continue
                 val base = syncedOwners[owner] ?: Owner(owner, owner, Owners.letter(owner), color)
                 syncedOwners[owner] = base.copy(color = color)
@@ -909,6 +911,8 @@ class LiveService : Service() {
             )
             val sorted = badged.sortedWith(compareBy({ Kind.order.indexOf(it.kind) },
                 { if (it.kind == Kind.PHONE && it.stableName == myName) 0 else 1 }))
+            pack.rows.filter { FamilyShare.isForeignFamilyRow(it) && it.badgeColor != 0 }
+                .forEach { lastPublishedBadge[it.stableName] = it.badgeColor }
             Store.save(c, sorted)
             if (familyMembership == FamilyShare.Membership.Yes && !familyRepublished) {
                 republishOwnFamilyShowcase(c)

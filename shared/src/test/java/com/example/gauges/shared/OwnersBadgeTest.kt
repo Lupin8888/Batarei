@@ -70,18 +70,28 @@ class OwnersBadgeTest {
         val phone = Gauge("S23U", Kind.PHONE, 75, ts = 1_000L, owner = "катя", badge = "К", badgeColor = previousChosen, sourceName = "f/uidK/S23U")
         val other = Gauge("A56", Kind.PHONE, 70, ts = 1_100L, owner = "катя", badge = "К", badgeColor = previousChosen, sourceName = "f/uidK/A56")
         val afterChoice = listOf(phone.copy(badgeColor = newChosen, ts = 2_000L), other)
-        val chosen = Owners.markingColor("катя", afterChoice, listOf(phone, other), staleLocal)
+        val lastPublished = mutableMapOf(phone.stableName to previousChosen, other.stableName to previousChosen)
+        val chosen = Owners.markingColor("катя", afterChoice, lastPublished, staleLocal)
         assertEquals(newChosen, chosen)
+        afterChoice.forEach { lastPublished[it.stableName] = it.badgeColor }
+
+        // Как Store.save после applyBadges: показанный цвет уже стоит на обеих строках.
+        val stored = Owners.applyBadges(
+            afterChoice,
+            mapOf("катя" to Owner("катя", "Катя", "К", chosen)),
+        )
+        assertEquals(newChosen, stored.first { it.stableName == other.stableName }.badgeColor)
+        val shown = stored.first { it.owner == "катя" }.badgeColor
 
         val laterOtherTelemetry = listOf(
             phone.copy(badgeColor = newChosen, ts = 2_000L),
             other.copy(pct = 40, ts = 9_000L),
         )
         for (rows in listOf(laterOtherTelemetry, laterOtherTelemetry.reversed())) {
-            assertEquals(newChosen, Owners.markingColor("катя", rows, afterChoice, chosen))
+            assertEquals(newChosen, Owners.markingColor("катя", rows, lastPublished, shown))
             val owners = mapOf(
                 "ник" to Owner("ник", "Ник", "Н", Owners.palette[0]),
-                "катя" to Owner("катя", "Катя", "К", chosen),
+                "катя" to Owner("катя", "Катя", "К", shown),
             )
             val badged = Owners.applyBadges(rows, owners, authoritativeOwner = "ник")
             assertEquals(newChosen, badged.first { it.stableName == "f/uidK/S23U" }.badgeColor)

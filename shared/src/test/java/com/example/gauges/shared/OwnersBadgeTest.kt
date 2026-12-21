@@ -61,4 +61,24 @@ class OwnersBadgeTest {
         assertEquals("К", badged.single().badge)
         assertEquals(chosenKatya, badged.single().badgeColor)
     }
+
+    @Test
+    fun conflictingPublishedColorsUseFreshestRegardlessOfOrder() {
+        val staleKatya = 0xFFD4537E.toInt()
+        val olderPublished = 0xFFEF9F27.toInt()
+        val newerPublished = 0xFF1D9E75.toInt()
+        val localOwners = mapOf(
+            "ник" to Owner("ник", "Ник", "Н", Owners.palette[0]),
+            "катя" to Owner("катя", "Катя", "К", staleKatya),
+        )
+        val older = Gauge("S23U", Kind.PHONE, 75, ts = 1_000L, owner = "катя", badge = "К", badgeColor = olderPublished, sourceName = "f/uidK/S23U")
+        val newer = Gauge("A56", Kind.PHONE, 70, ts = 2_000L, owner = "катя", badge = "К", badgeColor = newerPublished, sourceName = "f/uidK/A56")
+        val nick = Gauge("ZF8", Kind.PHONE, 80, ts = 3_000L, form = Form.FOLD, owner = "ник", badge = "Н", badgeColor = 0xFFD85A30.toInt(), sourceName = "ZF8")
+        for (rows in listOf(listOf(older, newer, nick), listOf(nick, newer, older), listOf(newer, nick, older))) {
+            val badged = Owners.applyBadges(rows, localOwners, authoritativeOwner = "ник")
+            assertEquals(newerPublished, badged.first { it.owner == "катя" && it.stableName == "f/uidK/S23U" }.badgeColor)
+            assertEquals(newerPublished, badged.first { it.owner == "катя" && it.stableName == "f/uidK/A56" }.badgeColor)
+            assertEquals(Owners.palette[0], badged.first { it.owner == "ник" }.badgeColor)
+        }
+    }
 }

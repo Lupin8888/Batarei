@@ -3,6 +3,8 @@ package com.example.gauges
 import com.example.gauges.shared.Form
 import com.example.gauges.shared.Gauge
 import com.example.gauges.shared.Kind
+import com.example.gauges.shared.Renames
+import com.example.gauges.shared.fbKey
 
 /**
  * Семейная витрина текущих показаний (продуктовое решение 16.12.2026 + ревью PR #18).
@@ -116,19 +118,57 @@ object FamilyShare {
 
     fun isTabletRow(g: Gauge) = g.kind == Kind.PHONE && g.form == Form.TAB
 
+    fun tabletDeviceKey(g: Gauge): String =
+        if (isForeignFamilyRow(g)) {
+            g.stableName.removePrefix(FOREIGN_PREFIX).substringAfter('/', g.stableName)
+        } else g.stableName
+
+    fun tabletAccount(g: Gauge, currentUid: String): String =
+        if (isForeignFamilyRow(g)) {
+            g.stableName.removePrefix(FOREIGN_PREFIX).substringBefore('/', "")
+        } else currentUid
+
     /**
-     * Один физический планшет — одна строка виджета.
-     * Свои записи важнее семейной копии; среди равных остаётся более свежий ts.
-     * Узлы истории /analytics не трогаем.
+     * Подтверждённая идентичность планшета: аккаунт + канонический ключ из /renamed,
+     * либо ключ из aliases текущего планшета. Одна только form=tab идентичностью не является.
      */
-    fun collapseDuplicateTablets(rows: List<Gauge>): List<Gauge> {
+    fun tabletIdentity(
+        g: Gauge,
+        currentUid: String,
+        renamed: Map<String, String>,
+        confirmedTabletKeys: Set<String>,
+    ): String? {
+        if (!isTabletRow(g)) return null
+        val account = tabletAccount(g, currentUid).ifBlank { return null }
+        val key = Renames.canon(tabletDeviceKey(g), renamed)
+        val confirmed = confirmedTabletKeys.any { alias ->
+            Renames.canon(alias, renamed) == key || fbKey(alias) == fbKey(key)
+        }
+        return if (confirmed && account == currentUid) "$currentUid|self" else "$account|$key"
+    }
+
+    /**
+     * Схлопывает только записи с одной подтверждённой идентичностью.
+     * Разные планшеты остаются. Своя строка важнее семейной копии того же ключа.
+     * Узлы истории /analytics и неподтверждённые live-ключи не удаляются.
+     */
+    fun collapseDuplicateTablets(
+        rows: List<Gauge>,
+        currentUid: String = "",
+        renamed: Map<String, String> = emptyMap(),
+        confirmedTabletKeys: Set<String> = emptySet(),
+    ): List<Gauge> {
         val tablets = rows.filter(::isTabletRow)
         if (tablets.size <= 1) return rows
-        val own = tablets.filterNot(::isForeignFamilyRow)
-        val keep = (if (own.isNotEmpty()) own else tablets).maxBy { it.ts }
-        return rows.filter { g ->
-            !isTabletRow(g) || (g.stableName == keep.stableName && isForeignFamilyRow(g) == isForeignFamilyRow(keep))
+        val groups = tablets.groupBy { tabletIdentity(it, currentUid, renamed, confirmedTabletKeys) }
+        val drop = mutableSetOf<Gauge>()
+        for ((id, group) in groups) {
+            if (id == null || group.size <= 1) continue
+            val own = group.filterNot(::isForeignFamilyRow)
+            val keep = (if (own.isNotEmpty()) own else group).maxBy { it.ts }
+            group.filter { it !== keep }.forEach { drop += it }
         }
+        return if (drop.isEmpty()) rows else rows.filterNot { it in drop }
     }
 
     fun snapshotFromGauge(ownerUid: String, g: Gauge): Snapshot? {
@@ -258,9 +298,13 @@ object FamilyShare {
         nowMs: Long,
         offlineStaleMs: Long = 0L,
         viewer: Membership = membership,
+        renamed: Map<String, String> = emptyMap(),
+        confirmedTabletKeys: Set<String> = emptySet(),
     ): DisplayPack {
+        fun collapse(rows: List<Gauge>) =
+            collapseDuplicateTablets(rows, currentUid, renamed, confirmedTabletKeys)
         if (currentUid.isBlank()) {
-            return DisplayPack(collapseDuplicateTablets(ownOnly(ownRows)), emptyList(), null)
+            return DisplayPack(collapse(ownOnly(ownRows)), emptyList(), null)
         }
         val boundOffline = if (offlineUid == currentUid) foreignOnly(offlineForeign) else emptyList()
         val effectiveView = when {
@@ -269,22 +313,22 @@ object FamilyShare {
             else -> Membership.Unknown
         }
         return when (effectiveView) {
-            Membership.No -> DisplayPack(collapseDuplicateTablets(ownOnly(ownRows)), emptyList(), null)
+            Membership.No -> DisplayPack(collapse(ownOnly(ownRows)), emptyList(), null)
             Membership.Unknown -> {
                 val stale = markStale(boundOffline, nowMs, offlineStaleMs)
-                DisplayPack(collapseDuplicateTablets(ownOnly(ownRows) + stale), stale, currentUid.takeIf { stale.isNotEmpty() })
+                DisplayPack(collapse(ownOnly(ownRows) + stale), stale, currentUid.takeIf { stale.isNotEmpty() })
             }
             Membership.Yes -> {
                 val members = peers + currentUid
                 if (live.isNotEmpty()) {
-                    val merged = collapseDuplicateTablets(mergeRows(ownOnly(ownRows), currentUid, live, members))
+                    val merged = collapse(mergeRows(ownOnly(ownRows), currentUid, live, members))
                     val foreign = foreignOnly(merged)
                     DisplayPack(merged, foreign, currentUid)
                 } else if (boundOffline.isNotEmpty()) {
                     val stale = markStale(boundOffline, nowMs, offlineStaleMs)
-                    DisplayPack(collapseDuplicateTablets(ownOnly(ownRows) + stale), stale, currentUid)
+                    DisplayPack(collapse(ownOnly(ownRows) + stale), stale, currentUid)
                 } else {
-                    DisplayPack(collapseDuplicateTablets(ownOnly(ownRows)), emptyList(), currentUid)
+                    DisplayPack(collapse(ownOnly(ownRows)), emptyList(), currentUid)
                 }
             }
         }

@@ -131,18 +131,36 @@ object Owners {
      * Для чужих устройств семьи, чьих владельцев нет в локальном справочнике, сохраняет переданные
      * badge/badgeColor или вычисляет их по полю owner.
      */
-    fun applyBadges(rows: List<Gauge>, owners: Map<String, Owner>): List<Gauge> {
+    fun applyBadges(
+        rows: List<Gauge>,
+        owners: Map<String, Owner>,
+        authoritativeOwner: String = "",
+    ): List<Gauge> {
         val resolvedOwners = owners.toMutableMap()
+        val published = linkedMapOf<String, Gauge>()
         for (g in rows) {
-            if (g.owner.isEmpty()) continue
-            val existing = resolvedOwners[g.owner]
-            if (existing == null) {
-                val ltr = g.badge.ifBlank { letter(g.owner) }
-                val col = if (g.badgeColor != 0) g.badgeColor else fallbackColor(g.owner)
-                resolvedOwners[g.owner] = Owner(g.owner, g.owner, ltr, col)
-            } else if (g.badgeColor != 0 && g.badgeColor != existing.color) {
-                // Цвет, опубликованный приложением владельца (family live), важнее устаревшей локальной копии.
-                resolvedOwners[g.owner] = existing.copy(color = g.badgeColor)
+            if (g.owner.isEmpty() || g.badgeColor == 0) continue
+            if (!g.stableName.startsWith("f/")) continue
+            if (authoritativeOwner.isNotEmpty() && g.owner == authoritativeOwner) continue
+            val prev = published[g.owner]
+            if (prev == null || g.ts > prev.ts || (g.ts == prev.ts && g.stableName < prev.stableName)) {
+                published[g.owner] = g
+            }
+        }
+        for (g in rows) {
+            if (g.owner.isEmpty() || g.owner in resolvedOwners) continue
+            val ltr = g.badge.ifBlank { letter(g.owner) }
+            val col = published[g.owner]?.badgeColor
+                ?: rows.filter { it.owner == g.owner && it.badgeColor != 0 }
+                    .maxWithOrNull(compareBy<Gauge> { it.ts }.thenByDescending { it.stableName })
+                    ?.badgeColor
+                ?: fallbackColor(g.owner)
+            resolvedOwners[g.owner] = Owner(g.owner, g.owner, ltr, col)
+        }
+        for ((owner, row) in published) {
+            val existing = resolvedOwners[owner] ?: continue
+            if (row.badgeColor != existing.color) {
+                resolvedOwners[owner] = existing.copy(color = row.badgeColor)
             }
         }
         val withOwner = rows.filter { it.owner.isNotEmpty() && resolvedOwners.containsKey(it.owner) }

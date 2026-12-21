@@ -308,28 +308,49 @@ class FamilyAccessMergeTest {
     }
 
     @Test
-    fun collapseDuplicateTabletsKeepsOwnFreshestAndDropsFamilyCopy() {
-        val ownStale = Gauge("SM-T975", Kind.PHONE, 40, ts = 1_000L, form = Form.TAB, owner = "ник", sourceName = "SM-T975")
-        val ownFresh = Gauge("Планшет", Kind.PHONE, 63, ts = 2_000L, form = Form.TAB, owner = "ник", sourceName = "Планшет")
-        val familyCopy = snap("uidB", "Планшет", "Планшет", pct = 80, ts = 3_000L, owner = "катя")
+    fun collapseKeepsTwoDifferentTablets() {
+        val nickTab = Gauge("Планшет Ник", Kind.PHONE, 63, ts = 2_000L, form = Form.TAB, owner = "ник", sourceName = "Планшет Ник")
+        val otherTab = Gauge("Tab-Other", Kind.PHONE, 40, ts = 1_000L, form = Form.TAB, owner = "ник", sourceName = "Tab-Other")
+        val foreignTab = snap("uidB", "katya_tab", "Katya Tab", pct = 80, ts = 3_000L, owner = "катя")
             .copy(form = Form.TAB).toGauge()
-        val phone = Gauge("ZF8", Kind.PHONE, 90, ts = 2_500L, form = Form.FOLD, owner = "ник", sourceName = "ZF8")
-        val collapsed = FamilyShare.collapseDuplicateTablets(listOf(ownStale, ownFresh, familyCopy, phone))
-        assertEquals(2, collapsed.size)
-        assertEquals("Планшет", collapsed.first { FamilyShare.isTabletRow(it) }.stableName)
-        assertEquals(63, collapsed.first { FamilyShare.isTabletRow(it) }.pct)
-        assertFalse(FamilyShare.isForeignFamilyRow(collapsed.first { FamilyShare.isTabletRow(it) }))
-        assertTrue(collapsed.any { it.stableName == "ZF8" })
+        val collapsed = FamilyShare.collapseDuplicateTablets(
+            listOf(nickTab, otherTab, foreignTab),
+            currentUid = "uidA",
+        )
+        assertEquals(3, collapsed.count(FamilyShare::isTabletRow))
     }
 
     @Test
-    fun composeDisplayShowsTabletOnceBelongingToOwnAccount() {
+    fun collapseConfirmedRenameAndSameAccountLiveCopy() {
+        val stale = Gauge("SM-T975", Kind.PHONE, 40, ts = 1_000L, form = Form.TAB, owner = "ник", sourceName = "SM-T975")
+        val fresh = Gauge("Планшет Ник", Kind.PHONE, 63, ts = 2_000L, form = Form.TAB, owner = "ник", sourceName = "Планшет Ник")
+        val ownLiveCopy = snap("uidA", "Планшет Ник", "Планшет Ник", pct = 61, ts = 1_500L, owner = "ник")
+            .copy(form = Form.TAB).toGauge()
+        val otherTab = Gauge("Tab-Other", Kind.PHONE, 55, ts = 2_500L, form = Form.TAB, owner = "ник", sourceName = "Tab-Other")
+        val collapsed = FamilyShare.collapseDuplicateTablets(
+            listOf(stale, fresh, ownLiveCopy, otherTab),
+            currentUid = "uidA",
+            renamed = mapOf("SM-T975" to "Планшет Ник"),
+        )
+        val tablets = collapsed.filter(FamilyShare::isTabletRow)
+        assertEquals(2, tablets.size)
+        assertEquals(63, tablets.first { it.stableName == "Планшет Ник" }.pct)
+        assertTrue(tablets.any { it.stableName == "Tab-Other" })
+        assertFalse(tablets.any { FamilyShare.isForeignFamilyRow(it) })
+    }
+
+    @Test
+    fun composeDisplayShowsConfirmedTabletOnceAndKeepsAnotherTablet() {
         val pack = FamilyShare.composeDisplay(
             ownRows = listOf(
-                Gauge("Планшет", Kind.PHONE, 63, ts = 2_000L, form = Form.TAB, owner = "ник", sourceName = "Планшет"),
+                Gauge("Планшет Ник", Kind.PHONE, 63, ts = 2_000L, form = Form.TAB, owner = "ник", sourceName = "Планшет Ник"),
                 Gauge("SM-T975", Kind.PHONE, 40, ts = 1_000L, form = Form.TAB, owner = "ник", sourceName = "SM-T975"),
+                Gauge("Tab-Other", Kind.PHONE, 55, ts = 2_200L, form = Form.TAB, owner = "ник", sourceName = "Tab-Other"),
             ),
-            live = listOf(snap("uidB", "tab_b", "Планшет", pct = 80, ts = 3_000L, owner = "катя").copy(form = Form.TAB)),
+            live = listOf(
+                snap("uidA", "Планшет Ник", "Планшет Ник", pct = 61, ts = 1_500L, owner = "ник").copy(form = Form.TAB),
+                snap("uidB", "katya_tab", "Katya Tab", pct = 80, ts = 3_000L, owner = "катя").copy(form = Form.TAB),
+            ),
             offlineForeign = emptyList(),
             offlineUid = null,
             currentUid = "uidA",
@@ -337,11 +358,13 @@ class FamilyAccessMergeTest {
             peers = members,
             nowMs = 4_000L,
             viewer = FamilyShare.Membership.Yes,
+            renamed = mapOf("SM-T975" to "Планшет Ник"),
         )
         val tablets = pack.rows.filter(FamilyShare::isTabletRow)
-        assertEquals(1, tablets.size)
-        assertEquals("ник", tablets.single().owner)
-        assertEquals(63, tablets.single().pct)
-        assertFalse(FamilyShare.isForeignFamilyRow(tablets.single()))
+        assertEquals(3, tablets.size)
+        assertEquals(63, tablets.first { it.stableName == "Планшет Ник" }.pct)
+        assertTrue(tablets.any { it.stableName == "Tab-Other" })
+        assertTrue(tablets.any { FamilyShare.isForeignFamilyRow(it) && it.owner == "катя" })
+        assertFalse(tablets.any { it.stableName == "SM-T975" })
     }
 }

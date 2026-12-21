@@ -694,6 +694,12 @@ class LiveService : Service() {
         return g.copy(owner = ownerKey, badge = badge, badgeColor = color)
     }
 
+    /** Ключи этого планшета: текущее имя и локальные aliases. На телефоне набор пуст. */
+    private fun confirmedTabletKeys(c: Context): Set<String> {
+        if (Cfg.form(c) != Form.TAB) return emptySet()
+        return DeviceIdentity.aliases(c) + DeviceIdentity.legacyKey(c) + fbKey(Cfg.sourceName(c))
+    }
+
     /** При входе в семью / старте — сразу CURRENT snapshot со значком владельца, не ждать смены pct/temp. */
     private fun republishOwnFamilyShowcase(c: Context) {
         if (familyMembership != FamilyShare.Membership.Yes) return
@@ -713,10 +719,12 @@ class LiveService : Service() {
                     !(current != null && it.kind == Kind.PHONE && it.stableName == myName)
             })
         }
-        val collapsed = FamilyShare.collapseDuplicateTablets(ownShowcase)
-        val keepTabletKeys = collapsed.filter(FamilyShare::isTabletRow).map { it.stableName }.toSet()
-        ownShowcase.filter { FamilyShare.isTabletRow(it) && it.stableName !in keepTabletKeys }
-            .forEach { Cloud.clearFamilyLive(it.stableName) }
+        val collapsed = FamilyShare.collapseDuplicateTablets(
+            ownShowcase,
+            Cloud.uid().orEmpty(),
+            Cloud.renamedLocal(c),
+            confirmedTabletKeys(c),
+        )
         collapsed.forEach { Cloud.putFamilyLive(enrichOwnBadge(c, it)) }
         bt.values.forEach { Cloud.putFamilyLive(enrichOwnBadge(c, it)) }
     }
@@ -861,12 +869,18 @@ class LiveService : Service() {
                 nowMs = System.currentTimeMillis(),
                 offlineStaleMs = 0L,
                 viewer = familyViewer,
+                renamed = Cloud.renamedLocal(c),
+                confirmedTabletKeys = confirmedTabletKeys(c),
             )
             Store.saveFamilyCache(c, pack.cacheUid, pack.foreignCache)
             // свой владелец известен сразу, даже до ответа Firebase
             val own = Cfg.ownerKey(c).takeIf { it.isNotEmpty() }?.let { k ->
                 mapOf(k to Owner(k, Cfg.ownerName(c), Owners.letter(Cfg.ownerName(c)), Cfg.ownerColor(c))) } ?: emptyMap()
-            val badged = Owners.applyBadges(pack.rows.map { DeviceNames.apply(it, names) }, own + owners)
+            val badged = Owners.applyBadges(
+                pack.rows.map { DeviceNames.apply(it, names) },
+                own + owners,
+                Cfg.ownerKey(c),
+            )
             val sorted = badged.sortedWith(compareBy({ Kind.order.indexOf(it.kind) },
                 { if (it.kind == Kind.PHONE && it.stableName == myName) 0 else 1 }))
             Store.save(c, sorted)

@@ -698,20 +698,26 @@ class LiveService : Service() {
     private fun republishOwnFamilyShowcase(c: Context) {
         if (familyMembership != FamilyShare.Membership.Yes) return
         familyRepublished = true
-        me?.let {
-            Cloud.putFamilyLive(
-                enrichOwnBadge(
-                    c,
-                    Gauge(
-                        Cfg.sourceName(c), Kind.PHONE, it.pct, it.temp, it.charging, System.currentTimeMillis(),
-                        form = Cfg.form(c), owner = Cfg.ownerKey(c),
-                        badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c),
-                    ),
-                ),
+        val myName = Cfg.sourceName(c)
+        val current = me?.let {
+            Gauge(
+                myName, Kind.PHONE, it.pct, it.temp, it.charging, System.currentTimeMillis(),
+                form = Cfg.form(c), owner = Cfg.ownerKey(c),
+                badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c),
             )
         }
-        remote.filter { FamilyShare.isShowcaseKind(it.kind) && !FamilyShare.isForeignFamilyRow(it) }
-            .forEach { Cloud.putFamilyLive(enrichOwnBadge(c, it)) }
+        val ownShowcase = buildList {
+            current?.let { add(it) }
+            addAll(remote.filter {
+                FamilyShare.isShowcaseKind(it.kind) && !FamilyShare.isForeignFamilyRow(it) &&
+                    !(current != null && it.kind == Kind.PHONE && it.stableName == myName)
+            })
+        }
+        val collapsed = FamilyShare.collapseDuplicateTablets(ownShowcase)
+        val keepTabletKeys = collapsed.filter(FamilyShare::isTabletRow).map { it.stableName }.toSet()
+        ownShowcase.filter { FamilyShare.isTabletRow(it) && it.stableName !in keepTabletKeys }
+            .forEach { Cloud.clearFamilyLive(it.stableName) }
+        collapsed.forEach { Cloud.putFamilyLive(enrichOwnBadge(c, it)) }
         bt.values.forEach { Cloud.putFamilyLive(enrichOwnBadge(c, it)) }
     }
 

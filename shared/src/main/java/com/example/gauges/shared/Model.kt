@@ -134,10 +134,15 @@ object Owners {
     fun applyBadges(rows: List<Gauge>, owners: Map<String, Owner>): List<Gauge> {
         val resolvedOwners = owners.toMutableMap()
         for (g in rows) {
-            if (g.owner.isNotEmpty() && g.owner !in resolvedOwners) {
+            if (g.owner.isEmpty()) continue
+            val existing = resolvedOwners[g.owner]
+            if (existing == null) {
                 val ltr = g.badge.ifBlank { letter(g.owner) }
                 val col = if (g.badgeColor != 0) g.badgeColor else fallbackColor(g.owner)
                 resolvedOwners[g.owner] = Owner(g.owner, g.owner, ltr, col)
+            } else if (g.badgeColor != 0 && g.badgeColor != existing.color) {
+                // Цвет, опубликованный приложением владельца (family live), важнее устаревшей локальной копии.
+                resolvedOwners[g.owner] = existing.copy(color = g.badgeColor)
             }
         }
         val withOwner = rows.filter { it.owner.isNotEmpty() && resolvedOwners.containsKey(it.owner) }

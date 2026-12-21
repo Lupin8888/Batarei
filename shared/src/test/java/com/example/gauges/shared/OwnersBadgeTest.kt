@@ -45,4 +45,20 @@ class OwnersBadgeTest {
         assertEquals(Owners.palette[3], badged[5].badgeColor)
         assertEquals("", badged[6].badge)
     }
+
+    @Test
+    fun familyLiveBadgeColorOverridesStaleLocalOwnerColor() {
+        val staleKatya = 0xFFD4537E.toInt()
+        val chosenKatya = 0xFF1D9E75.toInt()
+        val localOwners = mapOf(
+            "ник" to Owner("ник", "Ник", "Н", Owners.palette[0]),
+            "катя" to Owner("катя", "Катя", "К", staleKatya),
+        )
+        val rows = listOf(
+            Gauge("S23U", Kind.PHONE, 75, owner = "катя", badge = "К", badgeColor = chosenKatya, sourceName = "f/uidK/S23U"),
+        )
+        val badged = Owners.applyBadges(rows, localOwners)
+        assertEquals("К", badged.single().badge)
+        assertEquals(chosenKatya, badged.single().badgeColor)
+    }
 }

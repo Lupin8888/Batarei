@@ -1,5 +1,6 @@
 package com.example.gauges
 
+import com.example.gauges.shared.Form
 import com.example.gauges.shared.Gauge
 import com.example.gauges.shared.Kind
 
@@ -112,6 +113,23 @@ object FamilyShare {
         }
 
     fun isStale(g: Gauge) = g.note.contains("stale")
+
+    fun isTabletRow(g: Gauge) = g.kind == Kind.PHONE && g.form == Form.TAB
+
+    /**
+     * Один физический планшет — одна строка виджета.
+     * Свои записи важнее семейной копии; среди равных остаётся более свежий ts.
+     * Узлы истории /analytics не трогаем.
+     */
+    fun collapseDuplicateTablets(rows: List<Gauge>): List<Gauge> {
+        val tablets = rows.filter(::isTabletRow)
+        if (tablets.size <= 1) return rows
+        val own = tablets.filterNot(::isForeignFamilyRow)
+        val keep = (if (own.isNotEmpty()) own else tablets).maxBy { it.ts }
+        return rows.filter { g ->
+            !isTabletRow(g) || (g.stableName == keep.stableName && isForeignFamilyRow(g) == isForeignFamilyRow(keep))
+        }
+    }
 
     fun snapshotFromGauge(ownerUid: String, g: Gauge): Snapshot? {
         if (!isShowcaseKind(g.kind)) return null
@@ -242,7 +260,7 @@ object FamilyShare {
         viewer: Membership = membership,
     ): DisplayPack {
         if (currentUid.isBlank()) {
-            return DisplayPack(ownOnly(ownRows), emptyList(), null)
+            return DisplayPack(collapseDuplicateTablets(ownOnly(ownRows)), emptyList(), null)
         }
         val boundOffline = if (offlineUid == currentUid) foreignOnly(offlineForeign) else emptyList()
         val effectiveView = when {
@@ -251,22 +269,22 @@ object FamilyShare {
             else -> Membership.Unknown
         }
         return when (effectiveView) {
-            Membership.No -> DisplayPack(ownOnly(ownRows), emptyList(), null)
+            Membership.No -> DisplayPack(collapseDuplicateTablets(ownOnly(ownRows)), emptyList(), null)
             Membership.Unknown -> {
                 val stale = markStale(boundOffline, nowMs, offlineStaleMs)
-                DisplayPack(ownOnly(ownRows) + stale, stale, currentUid.takeIf { stale.isNotEmpty() })
+                DisplayPack(collapseDuplicateTablets(ownOnly(ownRows) + stale), stale, currentUid.takeIf { stale.isNotEmpty() })
             }
             Membership.Yes -> {
                 val members = peers + currentUid
                 if (live.isNotEmpty()) {
-                    val merged = mergeRows(ownOnly(ownRows), currentUid, live, members)
+                    val merged = collapseDuplicateTablets(mergeRows(ownOnly(ownRows), currentUid, live, members))
                     val foreign = foreignOnly(merged)
                     DisplayPack(merged, foreign, currentUid)
                 } else if (boundOffline.isNotEmpty()) {
                     val stale = markStale(boundOffline, nowMs, offlineStaleMs)
-                    DisplayPack(ownOnly(ownRows) + stale, stale, currentUid)
+                    DisplayPack(collapseDuplicateTablets(ownOnly(ownRows) + stale), stale, currentUid)
                 } else {
-                    DisplayPack(ownOnly(ownRows), emptyList(), currentUid)
+                    DisplayPack(collapseDuplicateTablets(ownOnly(ownRows)), emptyList(), currentUid)
                 }
             }
         }

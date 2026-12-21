@@ -14,6 +14,8 @@
         "charging": false,
         "form": "",
         "owner": "nick",
+        "badge": "Н",
+        "badgeColor": -13137187,
         "ownerUid": "uidA",
         "deviceKey": "phone_a"
       },
@@ -25,6 +27,8 @@
         "charging": false,
         "form": "",
         "owner": "nick",
+        "badge": "Н",
+        "badgeColor": -13137187,
         "ownerUid": "uidA",
         "deviceKey": "watch_a"
       },
@@ -36,6 +40,8 @@
         "charging": false,
         "form": "",
         "owner": "nick",
+        "badge": "Н",
+        "badgeColor": -13137187,
         "ownerUid": "uidA",
         "deviceKey": "bt_a"
       }

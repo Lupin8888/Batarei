@@ -96,18 +96,19 @@ object GaugeArt {
             cv.drawPath(bolt, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
         }
 
-        // значок владельца: цветной кружок с буквой у правого нижнего угла иконки
+        // значок владельца: цветной кружок или капсула (Н, К, О, НВ) у правого нижнего угла иконки
         if (g.badge.isNotEmpty()) {
             val r = d * 0.12f
-            val bw = if (g.badge.length > 1) r * 0.55f * (g.badge.length - 1) else 0f   // «Н2» — капсула
+            val bp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE; textSize = r * (if (g.badge.length > 1) 1.0f else 1.25f); textAlign = Paint.Align.CENTER
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
+            val tw = bp.measureText(g.badge)
+            val bw = if (g.badge.length > 1) maxOf(r * 0.65f * (g.badge.length - 1), tw - r * 1.15f) else 0f
             val bx = cx + d * 0.12f; val by = ocy + d * 0.11f + (if (hasT) d * 0.03f else 0f)
             val rect = RectF(bx - r - bw / 2, by - r, bx + r + bw / 2, by + r)
             cv.drawRoundRect(RectF(rect).apply { inset(-d * 0.03f, -d * 0.03f) }, r + d * 0.03f, r + d * 0.03f, halo(haloBg))
             cv.drawRoundRect(rect, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = g.badgeColor })
-            val bp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE; textSize = r * (if (g.badge.length > 1) 1.05f else 1.25f); textAlign = Paint.Align.CENTER
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            }
             val fm = bp.fontMetrics
             cv.drawText(g.badge, bx, by - (fm.ascent + fm.descent) / 2, bp)
         }

@@ -106,17 +106,48 @@ object Owners {
     val palette = intArrayOf(0xFF378ADD.toInt(), 0xFFD4537E.toInt(), 0xFF1D9E75.toInt(), 0xFFEF9F27.toInt(),
         0xFF7F77DD.toInt(), 0xFFD85A30.toInt(), 0xFF5DCAA5.toInt(), 0xFF888780.toInt())
     fun key(name: String) = name.trim().lowercase().replace(Regex("[.#$\\[\\]/\\s]+"), "_")
-    fun letter(name: String) = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
 
     /**
-     * Проставляет значки: буква владельца; номер добавляется, только если у одного владельца
+     * Короткий значок владельца (1–2 символа):
+     * «Ник» → «Н», «Катя» → «К», «Ольга» → «О», «НВ» → «НВ», «Николай Васильевич» → «НВ».
+     */
+    fun letter(name: String): String {
+        val t = name.trim()
+        if (t.isEmpty()) return "?"
+        val parts = t.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (parts.size >= 2) {
+            return parts[0].first().uppercaseChar().toString() + parts[1].first().uppercaseChar().toString()
+        }
+        if (t.length <= 2) return t.uppercase()
+        return t.first().uppercaseChar().toString()
+    }
+
+    fun fallbackColor(key: String): Int =
+        palette[(key.hashCode() and 0x7fffffff) % palette.size]
+
+    /**
+     * Проставляет значки: буква/код владельца; номер добавляется, только если у одного владельца
      * несколько устройств одного типа и формы (два одинаковых S23 → «К1», «К2»).
+     * Для чужих устройств семьи, чьих владельцев нет в локальном справочнике, сохраняет переданные
+     * badge/badgeColor или вычисляет их по полю owner.
      */
     fun applyBadges(rows: List<Gauge>, owners: Map<String, Owner>): List<Gauge> {
-        val withOwner = rows.filter { it.owner.isNotEmpty() && owners.containsKey(it.owner) }
+        val resolvedOwners = owners.toMutableMap()
+        for (g in rows) {
+            if (g.owner.isNotEmpty() && g.owner !in resolvedOwners) {
+                val ltr = g.badge.ifBlank { letter(g.owner) }
+                val col = if (g.badgeColor != 0) g.badgeColor else fallbackColor(g.owner)
+                resolvedOwners[g.owner] = Owner(g.owner, g.owner, ltr, col)
+            }
+        }
+        val withOwner = rows.filter { it.owner.isNotEmpty() && resolvedOwners.containsKey(it.owner) }
         val groups = withOwner.groupBy { Triple(it.owner, it.kind, it.form) }
         return rows.map { g ->
-            val o = owners[g.owner] ?: return@map g.copy(badge = "", badgeColor = 0)
+            val o = resolvedOwners[g.owner] ?: return@map if (g.badge.isNotEmpty()) {
+                g.copy(badgeColor = if (g.badgeColor != 0) g.badgeColor else fallbackColor(g.badge))
+            } else {
+                g.copy(badge = "", badgeColor = 0)
+            }
             val grp = groups[Triple(g.owner, g.kind, g.form)].orEmpty().sortedBy { it.stableName }
             val idx = if (grp.size > 1) (grp.indexOfFirst { it.stableName == g.stableName } + 1).toString() else ""
             g.copy(badge = o.letter + idx, badgeColor = o.color)

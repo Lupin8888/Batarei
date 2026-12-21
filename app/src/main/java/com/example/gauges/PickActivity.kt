@@ -81,17 +81,31 @@ class PickActivity : ComponentActivity() {
                         if (canSwap) TextButton({ swapping = true }, Modifier.padding(horizontal = 12.dp)) {
                             Text("Поменять местами")
                         }
-                        data.forEach { g ->
-                            val here = current != null && Slots.key(current) == Slots.key(g)
-                            val kind = when (g.kind) {
-                                Kind.WATCH -> "часы"; Kind.CAR -> "заряд машины"; Kind.FUEL -> "топливо"
-                                Kind.BT -> "Bluetooth"; else -> "телефон"
+                        val ownData = data.filterNot { FamilyShare.isForeignFamilyRow(it) }
+                        val familyData = data.filter { FamilyShare.isForeignFamilyRow(it) }
+                        val showSections = familyData.isNotEmpty()
+                        if (showSections) {
+                            Text(
+                                "Мои устройства",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                            )
+                        }
+                        ownData.forEach { g ->
+                            DevicePickItem(g, current) { pick(Slots.key(g)) }
+                        }
+                        if (showSections) {
+                            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                            Text(
+                                "Семья",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                            )
+                            familyData.forEach { g ->
+                                DevicePickItem(g, current) { pick(Slots.key(g)) }
                             }
-                            ListItem(
-                                headlineContent = { Text(g.name + if (here) "  ✓" else "") },
-                                supportingContent = { Text(listOf(kind, tempText(g.temp)).filter { it.isNotEmpty() }.joinToString(" · ")) },
-                                trailingContent = { Text("${g.pct}%") },
-                                modifier = Modifier.clickable { pick(Slots.key(g)) })
                         }
                         HorizontalDivider()
                         if (pinned != null) TextButton({ pick(null) }, Modifier.padding(horizontal = 12.dp)) {
@@ -117,5 +131,32 @@ class PickActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    @Composable
+    private fun DevicePickItem(
+        g: com.example.gauges.shared.Gauge,
+        current: com.example.gauges.shared.Gauge?,
+        onClick: () -> Unit,
+    ) {
+        val here = current != null && Slots.key(current) == Slots.key(g)
+        val kind = when (g.kind) {
+            Kind.WATCH -> "часы"; Kind.CAR -> "заряд машины"; Kind.FUEL -> "топливо"
+            Kind.BT -> "Bluetooth"; else -> "телефон"
+        }
+        ListItem(
+            headlineContent = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    OwnerBadgePill(g)
+                    Text(g.name + if (here) "  ✓" else "")
+                }
+            },
+            supportingContent = { Text(listOf(kind, tempText(g.temp)).filter { it.isNotEmpty() }.joinToString(" · ")) },
+            trailingContent = { Text("${g.pct}%") },
+            modifier = Modifier.clickable(onClick = onClick),
+        )
     }
 }

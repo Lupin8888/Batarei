@@ -20,18 +20,24 @@
       "config": {
         "members": {
           "$memberUid": {
-            ".read": "auth != null && root.child('family').child('config').child('members').child(auth.uid).val() === true",
+            ".read": "auth != null && (auth.uid === $memberUid || root.child('family').child('config').child('viewers').child(auth.uid).val() === true)",
+            ".write": false
+          }
+        },
+        "viewers": {
+          "$viewerUid": {
+            ".read": "auth != null && auth.uid === $viewerUid",
             ".write": false
           }
         },
         "peers": {
-          ".read": "auth != null && root.child('family').child('config').child('members').child(auth.uid).val() === true",
+          ".read": "auth != null && root.child('family').child('config').child('members').child(auth.uid).val() === true && root.child('family').child('config').child('viewers').child(auth.uid).val() === true",
           ".write": false
         }
       },
       "live": {
         "$ownerUid": {
-          ".read": "auth != null && root.child('family').child('config').child('members').child(auth.uid).val() === true && root.child('family').child('config').child('members').child($ownerUid).val() === true",
+          ".read": "auth != null && root.child('family').child('config').child('members').child(auth.uid).val() === true && root.child('family').child('config').child('members').child($ownerUid).val() === true && (auth.uid === $ownerUid || root.child('family').child('config').child('viewers').child(auth.uid).val() === true)",
           "$deviceKey": {
             ".write": "auth != null && auth.uid === $ownerUid && root.child('family').child('config').child('members').child(auth.uid).val() === true",
             ".validate": "newData.hasChildren(['name', 'kind', 'pct', 'ts', 'ownerUid', 'deviceKey'])",
@@ -65,6 +71,12 @@
             "owner": {
               ".validate": "newData.isString()"
             },
+            "badge": {
+              ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 4"
+            },
+            "badgeColor": {
+              ".validate": "newData.isNumber()"
+            },
             "$other": {
               ".validate": false
             }
@@ -73,7 +85,7 @@
       },
       "history": {
         "$ownerUid": {
-          ".read": "auth != null && root.child('family').child('config').child('members').child(auth.uid).val() === true && root.child('family').child('config').child('members').child($ownerUid).val() === true",
+          ".read": "auth != null && root.child('family').child('config').child('members').child(auth.uid).val() === true && root.child('family').child('config').child('members').child($ownerUid).val() === true && (auth.uid === $ownerUid || root.child('family').child('config').child('viewers').child(auth.uid).val() === true)",
           "$deviceKey": {
             ".write": "auth != null && auth.uid === $ownerUid && root.child('family').child('config').child('members').child(auth.uid).val() === true",
             "meta": {

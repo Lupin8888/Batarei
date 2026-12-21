@@ -40,6 +40,7 @@ object Cfg {
     fun watchName(c: Context) = DeviceNames.label(Kind.WATCH, sourceWatchName(c), Cloud.deviceNamesLocal(c))
     fun ownerName(c: Context) = p(c).getString("ownerName", "") ?: ""
     fun ownerKey(c: Context) = ownerName(c).takeIf { it.isNotBlank() }?.let { Owners.key(it) } ?: ""
+    fun ownerBadge(c: Context) = ownerName(c).takeIf { it.isNotBlank() }?.let { Owners.letter(it) } ?: ""
     fun ownerColor(c: Context) = p(c).getInt("ownerColor", Owners.palette[0])
     /** Форма корпуса этого телефона: из настроек или по модели (Z Fold → складной). */
     /** Выбор в настройках: "" — автоматически по модели (так же читается старое «выключено» до 0.19), иначе phone/fold/tab. */
@@ -120,7 +121,10 @@ object Cloud {
     /** Только свой узел membership — parent `/members` list read запрещён rules. */
     fun familyMembership(uid: String = uid().orEmpty()): DatabaseReference? =
         if (active() && uid.isNotBlank()) db().getReference(FamilyShare.CONFIG_MEMBERS).child(uid) else null
-    /** Admin mirror списка peers для подписок на live/{peer} (не parent members). */
+    /** Право просматривать чужие устройства семьи (односторонний доступ: только владелец-наблюдатель). */
+    fun familyViewer(uid: String = uid().orEmpty()): DatabaseReference? =
+        if (active() && uid.isNotBlank()) db().getReference(FamilyShare.CONFIG_VIEWERS).child(uid) else null
+    /** Admin mirror списка peers для подписок на live/{peer} (только для viewers). */
     fun familyPeers(): DatabaseReference? = if (active()) db().getReference(FamilyShare.CONFIG_PEERS) else null
     /** Можно ли обмениваться данными: только после входа через Google. */
     fun active() = configured && uid() != null
@@ -237,7 +241,14 @@ object Cloud {
 
     fun parseOwnersNode(s: DataSnapshot?): Map<String, Owner> = s?.children?.associate { o ->
         val n = o.child("name").getValue(String::class.java) ?: ""
-        o.key!! to Owner(o.key!!, n, o.child("letter").getValue(String::class.java) ?: Owners.letter(n),
+        val rawLetter = o.child("letter").getValue(String::class.java)
+        val derived = Owners.letter(n)
+        val letter = when {
+            rawLetter.isNullOrBlank() -> derived
+            rawLetter.length == 1 && derived.length == 2 -> derived
+            else -> rawLetter
+        }
+        o.key!! to Owner(o.key!!, n, letter,
             o.child("color").getValue(Int::class.java) ?: Owners.palette.last())
     } ?: emptyMap()
 
@@ -311,7 +322,9 @@ class LiveService : Service() {
     private var legacyNames: Map<String, String> = emptyMap()
     private val bt = linkedMapOf<String, Gauge>()
     private var familyMembership: FamilyShare.Membership = FamilyShare.Membership.Unknown
+    private var familyViewer: FamilyShare.Membership = FamilyShare.Membership.Unknown
     private var familyPeers: Set<String> = emptySet()
+    private var familyPeersListener: Pair<DatabaseReference, ValueEventListener>? = null
     private val familyLiveByOwner = linkedMapOf<String, List<FamilyShare.Snapshot>>()
     private val familyPeerListeners = linkedMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
     private var attachedUid: String? = null
@@ -357,7 +370,8 @@ class LiveService : Service() {
             if (changed) {
                 sentMe = st
                 Cloud.put(Gauge(Cfg.sourceName(c), Kind.PHONE, st.pct, st.temp, st.charging, System.currentTimeMillis(),
-                    form = Cfg.form(c), owner = Cfg.ownerKey(c)))
+                    form = Cfg.form(c), owner = Cfg.ownerKey(c),
+                    badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c)))
                 rebuild()
             }
         }
@@ -375,7 +389,7 @@ class LiveService : Service() {
                     val lvl = i.getIntExtra(BT_BATTERY_LEVEL, -1)
                     if (lvl in 0..100) {
                         val g = Gauge(name, Kind.BT, lvl, ts = System.currentTimeMillis(), owner = Cfg.ownerKey(c),
-                            sourceName = d.address)
+                            badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c), sourceName = d.address)
                         bt[d.address] = g
                         if (familyMembership == FamilyShare.Membership.Yes) Cloud.putFamilyLive(g)   // только при подтверждённом членстве и реальном BATTERY_LEVEL
                     }
@@ -540,7 +554,7 @@ class LiveService : Service() {
     private fun detachUserWatchers() {
         userWatchers.forEach { (r, l) -> r.removeEventListener(l) }
         userWatchers.clear()
-        clearFamilyPeerWatchers()
+        clearFamilyPeersWatcher()
     }
 
     private fun scheduleReconnect(reason: String) {
@@ -568,6 +582,7 @@ class LiveService : Service() {
         if (uid.isNullOrBlank()) {
             Cloud.familyMemberConfirmed = false
             familyMembership = FamilyShare.Membership.Unknown
+            familyViewer = FamilyShare.Membership.Unknown
             familyPeers = emptySet()
             rebuild(immediate = true)
             return
@@ -613,13 +628,14 @@ class LiveService : Service() {
                 reconnectBackoff.reset()
                 applySpace()
             }
-            // Семейная витрина: свой membership + peers + live/{peer} (без parent members/live list read)
+            // Семейная витрина: members — право публиковать свои устройства; viewers — право видеть чужие.
             Cloud.familyMembership(uid)?.let { memRef ->
                 watchUser(memRef, onCancel = {
                     Cloud.familyMemberConfirmed = false
                     familyMembership = FamilyShare.Membership.No
+                    familyViewer = FamilyShare.Membership.No
                     familyRepublished = false
-                    clearFamilyPeerWatchers()
+                    clearFamilyPeersWatcher()
                     Store.clearFamilyCache(c)
                     rebuild(immediate = true)
                 }) { s ->
@@ -629,45 +645,105 @@ class LiveService : Service() {
                     familyMembership = if (joined) FamilyShare.Membership.Yes else FamilyShare.Membership.No
                     if (!joined) {
                         familyRepublished = false
-                        clearFamilyPeerWatchers()
+                        clearFamilyPeersWatcher()
                         Store.clearFamilyCache(c)
                     } else {
+                        ensureFamilyPeersWatcher(c)
                         syncFamilyPeerWatchers()
                         if (prev != FamilyShare.Membership.Yes) republishOwnFamilyShowcase(c)
                     }
                     rebuild(immediate = true)
                 }
             }
-            Cloud.familyPeers()?.let { peersRef ->
-                watchUser(peersRef, onCancel = {
-                    familyPeers = emptySet()
-                    clearFamilyPeerWatchers()
-                    rebuild()
+            Cloud.familyViewer(uid)?.let { viewerRef ->
+                watchUser(viewerRef, onCancel = {
+                    familyViewer = FamilyShare.Membership.No
+                    clearFamilyPeersWatcher()
+                    Store.clearFamilyCache(c)
+                    rebuild(immediate = true)
                 }) { s ->
-                    familyPeers = Cloud.parseFamilyPeers(s)
-                    syncFamilyPeerWatchers()
-                    if (familyMembership == FamilyShare.Membership.Yes) republishOwnFamilyShowcase(c)
-                    rebuild()
+                    val canView = Cloud.parseMembershipFlag(s)
+                    familyViewer = if (canView) FamilyShare.Membership.Yes else FamilyShare.Membership.No
+                    if (!canView) {
+                        clearFamilyPeersWatcher()
+                        Store.clearFamilyCache(c)
+                    } else {
+                        ensureFamilyPeersWatcher(c)
+                        syncFamilyPeerWatchers()
+                    }
+                    rebuild(immediate = true)
                 }
             }
         }
     }
 
-    /** При входе в семью / старте — сразу CURRENT snapshot, не ждать смены pct/temp. */
+    private fun enrichOwnBadge(c: Context, g: Gauge): Gauge {
+        if (g.kind == Kind.CAR || g.kind == Kind.FUEL || FamilyShare.isForeignFamilyRow(g)) return g
+        val ownerKey = g.owner.ifBlank { Cfg.ownerKey(c) }
+        val localOwner = Cfg.ownerKey(c).takeIf { it.isNotEmpty() }?.let {
+            Owner(it, Cfg.ownerName(c), Cfg.ownerBadge(c), Cfg.ownerColor(c))
+        }
+        val info = if (ownerKey == Cfg.ownerKey(c)) localOwner else owners[ownerKey]
+        val badge = g.badge.ifBlank { info?.letter ?: ownerKey.takeIf { it.isNotEmpty() }?.let(Owners::letter).orEmpty() }
+        val color = when {
+            g.badgeColor != 0 -> g.badgeColor
+            info != null && info.color != 0 -> info.color
+            ownerKey.isNotEmpty() -> Owners.fallbackColor(ownerKey)
+            else -> 0
+        }
+        return g.copy(owner = ownerKey, badge = badge, badgeColor = color)
+    }
+
+    /** При входе в семью / старте — сразу CURRENT snapshot со значком владельца, не ждать смены pct/temp. */
     private fun republishOwnFamilyShowcase(c: Context) {
         if (familyMembership != FamilyShare.Membership.Yes) return
         familyRepublished = true
         me?.let {
             Cloud.putFamilyLive(
-                Gauge(
-                    Cfg.sourceName(c), Kind.PHONE, it.pct, it.temp, it.charging, System.currentTimeMillis(),
-                    form = Cfg.form(c), owner = Cfg.ownerKey(c),
+                enrichOwnBadge(
+                    c,
+                    Gauge(
+                        Cfg.sourceName(c), Kind.PHONE, it.pct, it.temp, it.charging, System.currentTimeMillis(),
+                        form = Cfg.form(c), owner = Cfg.ownerKey(c),
+                        badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c),
+                    ),
                 ),
             )
         }
         remote.filter { FamilyShare.isShowcaseKind(it.kind) && !FamilyShare.isForeignFamilyRow(it) }
-            .forEach { Cloud.putFamilyLive(it) }
-        bt.values.forEach { Cloud.putFamilyLive(it) }
+            .forEach { Cloud.putFamilyLive(enrichOwnBadge(c, it)) }
+        bt.values.forEach { Cloud.putFamilyLive(enrichOwnBadge(c, it)) }
+    }
+
+    private fun clearFamilyPeersWatcher() {
+        familyPeersListener?.let { (r, l) -> r.removeEventListener(l) }
+        familyPeersListener = null
+        familyPeers = emptySet()
+        clearFamilyPeerWatchers()
+    }
+
+    private fun ensureFamilyPeersWatcher(c: Context) {
+        if (familyMembership != FamilyShare.Membership.Yes || familyViewer != FamilyShare.Membership.Yes) {
+            clearFamilyPeersWatcher()
+            return
+        }
+        if (familyPeersListener != null) return
+        val peersRef = Cloud.familyPeers() ?: return
+        val l = object : ValueEventListener {
+            override fun onDataChange(s: DataSnapshot) {
+                familyPeers = Cloud.parseFamilyPeers(s)
+                syncFamilyPeerWatchers()
+                if (familyMembership == FamilyShare.Membership.Yes) republishOwnFamilyShowcase(c)
+                rebuild()
+            }
+            override fun onCancelled(e: DatabaseError) {
+                familyPeers = emptySet()
+                clearFamilyPeerWatchers()
+                rebuild()
+            }
+        }
+        peersRef.addValueEventListener(l)
+        familyPeersListener = peersRef to l
     }
 
     private fun clearFamilyPeerWatchers() {
@@ -676,13 +752,13 @@ class LiveService : Service() {
         familyLiveByOwner.clear()
     }
 
-    /** Подписка на live/{peerUid} — parent /family/live не читаем (restricted read path). */
+    /** Подписка на live/{peerUid} только для подтверждённого viewer — parent /family/live не читаем. */
     private fun syncFamilyPeerWatchers() {
-        if (familyMembership != FamilyShare.Membership.Yes) {
+        if (familyMembership != FamilyShare.Membership.Yes || familyViewer != FamilyShare.Membership.Yes) {
             clearFamilyPeerWatchers()
             return
         }
-        val want = familyPeers
+        val want = familyPeers - Cloud.uid().orEmpty()
         (familyPeerListeners.keys - want).forEach { gone ->
             familyPeerListeners.remove(gone)?.let { (r, l) -> r.removeEventListener(l) }
             familyLiveByOwner.remove(gone)
@@ -760,7 +836,8 @@ class LiveService : Service() {
             val myName = Cfg.sourceName(c)
             val rows = mutableListOf<Gauge>()
             me?.let { rows += Gauge(myName, Kind.PHONE, it.pct, it.temp, it.charging, System.currentTimeMillis(),
-                form = Cfg.form(c), owner = Cfg.ownerKey(c)) }
+                form = Cfg.form(c), owner = Cfg.ownerKey(c),
+                badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c)) }
             rows += remote.filterNot { it.kind == Kind.PHONE && it.stableName == myName && me != null }
             rows += bt.values
             val uid = Cloud.uid().orEmpty()
@@ -777,6 +854,7 @@ class LiveService : Service() {
                 peers = familyPeers,
                 nowMs = System.currentTimeMillis(),
                 offlineStaleMs = 0L,
+                viewer = familyViewer,
             )
             Store.saveFamilyCache(c, pack.cacheUid, pack.foreignCache)
             // свой владелец известен сразу, даже до ответа Firebase
@@ -864,7 +942,7 @@ class WatchListenerService : WearableListenerService() {
             val m = DataMapItem.fromDataItem(e.dataItem).dataMap
             Cloud.put(Gauge(Cfg.sourceWatchName(this), Kind.WATCH, m.getInt("pct"),
                 if (m.containsKey("temp")) m.getDouble("temp") else null, m.getBoolean("charging"), m.getLong("ts"),
-                owner = Cfg.ownerKey(this)))
+                owner = Cfg.ownerKey(this), badge = Cfg.ownerBadge(this), badgeColor = Cfg.ownerColor(this)))
             // автообновление часов: версия часов приходит вместе с зарядом (у старых часов её нет → 0)
             val node = e.dataItem.uri.host ?: return@forEach
             val ver = if (m.containsKey("ver")) m.getInt("ver") else 0

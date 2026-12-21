@@ -13,13 +13,14 @@ import com.example.gauges.shared.Kind
  */
 object FamilyShare {
     const val CONFIG_MEMBERS = "family/config/members"
+    const val CONFIG_VIEWERS = "family/config/viewers"
     const val CONFIG_PEERS = "family/config/peers"
     const val LIVE_PATH = "family/live"
     const val HISTORY_PATH = "family/history"
     private const val FOREIGN_PREFIX = "f/"
 
     val TELEMETRY_FIELDS = setOf(
-        "name", "kind", "pct", "temp", "charging", "ts", "form", "owner", "deviceKey", "ownerUid",
+        "name", "kind", "pct", "temp", "charging", "ts", "form", "owner", "badge", "badgeColor", "deviceKey", "ownerUid",
     )
 
     fun isShowcaseKind(kind: String) = kind == Kind.PHONE || kind == Kind.WATCH || kind == Kind.BT
@@ -40,6 +41,8 @@ object FamilyShare {
         val ts: Long = 0L,
         val form: String = "",
         val owner: String = "",
+        val badge: String = "",
+        val badgeColor: Int = 0,
     ) {
         /** name — человекочитаемое; sourceName уникален; owner — ключ бейджа (не Firebase uid). */
         fun toGauge() = Gauge(
@@ -51,6 +54,8 @@ object FamilyShare {
             ts = ts,
             form = form,
             owner = owner,
+            badge = badge,
+            badgeColor = badgeColor,
             sourceName = foreignSourceName(ownerUid, deviceKey),
         )
     }
@@ -127,6 +132,8 @@ object FamilyShare {
             ts = g.ts,
             form = g.form,
             owner = g.owner,
+            badge = g.badge,
+            badgeColor = g.badgeColor,
         )
     }
 
@@ -139,6 +146,8 @@ object FamilyShare {
         put("ts", snap.ts)
         if (snap.form.isNotEmpty()) put("form", snap.form)
         if (snap.owner.isNotEmpty()) put("owner", snap.owner)
+        if (snap.badge.isNotEmpty()) put("badge", snap.badge.take(4))
+        if (snap.badgeColor != 0) put("badgeColor", snap.badgeColor)
         put("deviceKey", snap.deviceKey)
         put("ownerUid", snap.ownerUid)
     }
@@ -185,6 +194,8 @@ object FamilyShare {
                     ts = ts,
                     form = node["form"] as? String ?: "",
                     owner = node["owner"] as? String ?: "",
+                    badge = node["badge"] as? String ?: "",
+                    badgeColor = (node["badgeColor"] as? Number)?.toInt() ?: 0,
                 )
             }
         }
@@ -228,12 +239,18 @@ object FamilyShare {
         peers: Set<String>,
         nowMs: Long,
         offlineStaleMs: Long = 0L,
+        viewer: Membership = membership,
     ): DisplayPack {
         if (currentUid.isBlank()) {
             return DisplayPack(ownOnly(ownRows), emptyList(), null)
         }
         val boundOffline = if (offlineUid == currentUid) foreignOnly(offlineForeign) else emptyList()
-        return when (membership) {
+        val effectiveView = when {
+            membership == Membership.No || viewer == Membership.No -> Membership.No
+            membership == Membership.Yes && viewer == Membership.Yes -> Membership.Yes
+            else -> Membership.Unknown
+        }
+        return when (effectiveView) {
             Membership.No -> DisplayPack(ownOnly(ownRows), emptyList(), null)
             Membership.Unknown -> {
                 val stale = markStale(boundOffline, nowMs, offlineStaleMs)

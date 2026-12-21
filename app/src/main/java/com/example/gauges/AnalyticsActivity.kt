@@ -55,7 +55,8 @@ private suspend fun loadAccessibleDevices(c: android.content.Context): List<Anal
     val myUid = Cloud.uid().orEmpty()
     val family = runCatching {
         val isMember = Cloud.familyMembership(myUid)?.get()?.await()?.getValue(Boolean::class.java) == true
-        if (!isMember) return@runCatching emptyList<AnalyticsSync.RemoteDevice>()
+        val isViewer = Cloud.familyViewer(myUid)?.get()?.await()?.getValue(Boolean::class.java) == true
+        if (!isMember || !isViewer) return@runCatching emptyList<AnalyticsSync.RemoteDevice>()
         val peersSnap = Cloud.familyPeers()?.get()?.await()
         @Suppress("UNCHECKED_CAST")
         val peers = FamilyShare.membersFromMap(peersSnap?.value as? Map<String, *>) - myUid

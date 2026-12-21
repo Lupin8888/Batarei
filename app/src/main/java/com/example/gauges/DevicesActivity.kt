@@ -190,10 +190,20 @@ class DevicesActivity : ComponentActivity() {
     @Composable
     private fun DeviceRow(g: Gauge, rename: (() -> Unit)? = null) {
         val extra = listOf(
+            ownershipTag(g),
             if (g.kind == Kind.PHONE) formName(g.form) else "",
             tempText(g.temp), if (g.charging) "заряжается" else "",
             ageText(g.ts).let { if (it.isEmpty()) "" else "$it назад" }).filter { it.isNotEmpty() }.joinToString(" · ")
-        ListItem(headlineContent = { Text(g.name) },
+        ListItem(
+            headlineContent = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    OwnerBadgePill(g)
+                    Text(g.name)
+                }
+            },
             supportingContent = { if (extra.isNotEmpty()) Text(extra) },
             trailingContent = {
                 Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {

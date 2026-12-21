@@ -72,7 +72,7 @@ class FamilyAuthRtdbInstrumentedTest {
             )
         }
 
-        step("A publishes live") {
+        step("A publishes live with badge and cannot read peers") {
             val payload = mapOf(
                 "name" to "phone_a",
                 "kind" to Kind.PHONE,
@@ -80,7 +80,9 @@ class FamilyAuthRtdbInstrumentedTest {
                 "ts" to 1_700_000_000_000L,
                 "charging" to false,
                 "form" to "",
-                "owner" to "nick",
+                "owner" to "нв",
+                "badge" to "НВ",
+                "badgeColor" to -1073113,
                 "ownerUid" to uidA,
                 "deviceKey" to "phone_a",
             )
@@ -89,6 +91,15 @@ class FamilyAuthRtdbInstrumentedTest {
                 TIMEOUT_SEC,
                 TimeUnit.SECONDS,
             )
+            try {
+                Tasks.await(db.getReference(FamilyShare.CONFIG_PEERS).get(), TIMEOUT_SEC, TimeUnit.SECONDS)
+                fail("Non-viewer A must not read peers")
+            } catch (e: Exception) {
+                assertTrue(
+                    "expected permission denied, got $e",
+                    e.toString().contains("Permission", ignoreCase = true),
+                )
+            }
         }
         auth.signOut()
 
@@ -98,13 +109,20 @@ class FamilyAuthRtdbInstrumentedTest {
             Tasks.await(auth.currentUser!!.getIdToken(true), TIMEOUT_SEC, TimeUnit.SECONDS)
         }
 
-        step("B reads membership/peers/live") {
+        step("B (viewer) reads membership/viewer/peers/live") {
             val member = Tasks.await(
                 db.getReference(FamilyShare.CONFIG_MEMBERS).child(uidB).get(),
                 TIMEOUT_SEC,
                 TimeUnit.SECONDS,
             )
             assertTrue(member.getValue(Boolean::class.java) == true)
+
+            val viewer = Tasks.await(
+                db.getReference(FamilyShare.CONFIG_VIEWERS).child(uidB).get(),
+                TIMEOUT_SEC,
+                TimeUnit.SECONDS,
+            )
+            assertTrue(viewer.getValue(Boolean::class.java) == true)
 
             val peersSnap = Tasks.await(
                 db.getReference(FamilyShare.CONFIG_PEERS).get(),
@@ -123,6 +141,7 @@ class FamilyAuthRtdbInstrumentedTest {
             )
             assertNotNull(liveSnap.child("phone_a").child("pct").value)
             assertEquals(81L, (liveSnap.child("phone_a").child("pct").value as Number).toLong())
+            assertEquals("НВ", liveSnap.child("phone_a").child("badge").value)
 
             try {
                 Tasks.await(db.getReference("s").child(uidA).get(), TIMEOUT_SEC, TimeUnit.SECONDS)
@@ -136,8 +155,9 @@ class FamilyAuthRtdbInstrumentedTest {
 
             val snapshots = Cloud.parseFamilyLiveOwner(uidA, liveSnap)
             assertEquals(1, snapshots.size)
+            assertEquals("НВ", snapshots.single().badge)
             val pack = FamilyShare.composeDisplay(
-                ownRows = listOf(Gauge("Phone B", Kind.PHONE, 60, owner = "katya", sourceName = "phone_b")),
+                ownRows = listOf(Gauge("Phone B", Kind.PHONE, 60, owner = "ник", badge = "Н", sourceName = "phone_b")),
                 live = snapshots,
                 offlineForeign = emptyList(),
                 offlineUid = null,
@@ -145,6 +165,7 @@ class FamilyAuthRtdbInstrumentedTest {
                 membership = FamilyShare.Membership.Yes,
                 peers = peers,
                 nowMs = System.currentTimeMillis(),
+                viewer = FamilyShare.Membership.Yes,
             )
             Store.save(c, pack.rows)
             Store.saveFamilyCache(c, pack.cacheUid, pack.foreignCache)

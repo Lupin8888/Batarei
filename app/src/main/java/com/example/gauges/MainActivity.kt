@@ -164,15 +164,20 @@ class MainActivity : ComponentActivity() {
                         var owner by remember { mutableStateOf(Cfg.ownerName(this@MainActivity)) }
                         var ownerColor by remember { mutableIntStateOf(Cfg.ownerColor(this@MainActivity)) }
                         var form by remember { mutableStateOf(Cfg.form(this@MainActivity).ifEmpty { Form.PHONE }) }
-                        OutlinedTextField(owner, { owner = it }, label = { Text("Чей телефон (например: Ник, Катя, Мама)") },
+                        OutlinedTextField(owner, { owner = it }, label = { Text("Чей телефон (Ник, Катя, Ольга, НВ)") },
                             modifier = Modifier.fillMaxWidth(), singleLine = true)
                         Text("Цвет значка владельца", style = MaterialTheme.typography.bodyMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val badgePreview = Owners.letter(owner.ifBlank { "?" })
                             Owners.palette.forEach { col ->
                                 Box(Modifier.size(if (col == ownerColor) 36.dp else 30.dp).clip(CircleShape)
                                     .background(Color(col)).clickable { ownerColor = col },
                                     contentAlignment = Alignment.Center) {
-                                    if (col == ownerColor) Text(Owners.letter(owner.ifBlank { "?" }), color = Color.White)
+                                    if (col == ownerColor) Text(
+                                        badgePreview,
+                                        color = Color.White,
+                                        style = if (badgePreview.length > 1) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodyMedium,
+                                    )
                                 }
                             }
                         }

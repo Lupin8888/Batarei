@@ -60,18 +60,28 @@ async function main() {
     ts: 1_700_000_000_000,
     charging: false,
     form: "",
-    owner: "nick",
+    owner: "нв",
+    badge: "НВ",
+    badgeColor: -1073113,
     ownerUid: users.A.uid,
     deviceKey: "phone_a",
   };
   await dbPut(`family/live/${users.A.uid}/phone_a`, a.idToken, payload);
 
   const b = await signIn(users.B.email, users.B.password);
+  const viewer = await dbGet(`family/config/viewers/${users.B.uid}`, b.idToken);
+  if (viewer !== true) throw new Error("B viewer flag not true: " + viewer);
   const live = await dbGet(`family/live/${users.A.uid}`, b.idToken);
-  if (!live?.phone_a || live.phone_a.pct !== 81) {
+  if (!live?.phone_a || live.phone_a.pct !== 81 || live.phone_a.badge !== "НВ") {
     throw new Error("B could not read A's live: " + JSON.stringify(live));
   }
-  console.log("verify_auth_rtdb_seed: PASS");
+  const peersRes = await fetch(
+    `${DB}/family/config/peers.json?ns=${encodeURIComponent(NS)}&auth=${encodeURIComponent(a.idToken)}`,
+  );
+  if (peersRes.ok) {
+    throw new Error("Non-viewer A must NOT read peers");
+  }
+  console.log("verify_auth_rtdb_seed: PASS (one-way viewer B + badge HB)");
 }
 
 main().catch((err) => {

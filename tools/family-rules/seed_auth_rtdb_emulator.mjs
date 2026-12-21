@@ -71,6 +71,8 @@ async function main() {
       const db = ctx.database();
       await set(ref(db, `family/config/members/${users.A.uid}`), true);
       await set(ref(db, `family/config/members/${users.B.uid}`), true);
+      // One-way visibility: only B is a viewer (A publishes, B views)
+      await set(ref(db, `family/config/viewers/${users.B.uid}`), true);
       await set(ref(db, "family/config/peers"), {
         [users.A.uid]: true,
         [users.B.uid]: true,

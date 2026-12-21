@@ -1,15 +1,41 @@
 package com.example.gauges
 
 import android.content.Context
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.gauges.shared.*
 import org.json.JSONObject
+
+@Composable
+internal fun OwnerBadgePill(g: Gauge) {
+    if (g.badge.isEmpty()) return
+    val bg = if (g.badgeColor != 0) Color(g.badgeColor) else Color(Owners.fallbackColor(g.badge))
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(g.badge, color = Color.White, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+internal fun ownershipTag(g: Gauge): String = when {
+    g.kind == Kind.CAR || g.kind == Kind.FUEL -> ""
+    FamilyShare.isForeignFamilyRow(g) -> "Семья"
+    else -> "Мои"
+}
 
 object PhoneCirclePrefs {
     const val KEY = "circlePresentation"
@@ -57,14 +83,25 @@ fun CircleOrder(
             onChange(prefs.withPriority(reordered, ren))
         }
         ListItem(
-            headlineContent = { Text(g.name) },
+            headlineContent = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OwnerBadgePill(g)
+                    Text(g.name)
+                }
+            },
             supportingContent = {
-                val label = when (g.kind) {
+                val base = when (g.kind) {
                     Kind.CAR -> "Заряд Geely"
                     Kind.FUEL -> "Топливо Geely"
-                    else -> if (index < 0) "Скрыто" else null
+                    else -> listOf(
+                        ownershipTag(g),
+                        if (index < 0) "Скрыто" else "",
+                    ).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { null }
                 }
-                label?.let { Text(it) }
+                base?.let { Text(it) }
             },
             trailingContent = {
                 Row {

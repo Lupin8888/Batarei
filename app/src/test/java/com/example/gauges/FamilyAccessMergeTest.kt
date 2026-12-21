@@ -262,4 +262,47 @@ class FamilyAccessMergeTest {
         assertFalse(payload.containsKey("history"))
         assertTrue(FamilyShare.TELEMETRY_FIELDS.containsAll(payload.keys))
     }
+
+    @Test
+    fun composeViewerNoHidesForeignEvenForMember() {
+        val foreign = snap("uidB", "phone_b", "B", owner = "катя").copy(badge = "К", badgeColor = -2862210)
+        val pack = FamilyShare.composeDisplay(
+            ownRows = listOf(Gauge("Mine", Kind.PHONE, 80, owner = "ольга", sourceName = "mine")),
+            live = listOf(foreign),
+            offlineForeign = listOf(foreign.toGauge()),
+            offlineUid = "uidC",
+            currentUid = "uidC",
+            membership = FamilyShare.Membership.Yes,
+            peers = members,
+            nowMs = 10_000L,
+            viewer = FamilyShare.Membership.No,
+        )
+        assertEquals(1, pack.rows.size)
+        assertFalse(FamilyShare.isForeignFamilyRow(pack.rows.single()))
+        assertTrue(pack.foreignCache.isEmpty())
+        assertNull(pack.cacheUid)
+    }
+
+    @Test
+    fun parseAndSerializeBadgeAndBadgeColorInFamilyLive() {
+        val tree = mapOf(
+            "uidNV" to mapOf(
+                "phone_nv" to mapOf(
+                    "name" to "SM-A566E", "kind" to Kind.PHONE, "pct" to 68, "ts" to 99L,
+                    "ownerUid" to "uidNV", "deviceKey" to "phone_nv", "charging" to false,
+                    "owner" to "нв", "badge" to "НВ", "badgeColor" to -1073113,
+                ),
+            ),
+        )
+        val snap = FamilyShare.parseLiveTree(tree).single()
+        assertEquals("НВ", snap.badge)
+        assertEquals(-1073113, snap.badgeColor)
+        val g = snap.toGauge()
+        assertEquals("НВ", g.badge)
+        assertEquals(-1073113, g.badgeColor)
+        val payload = FamilyShare.toFirebaseMap(snap)
+        assertEquals("НВ", payload["badge"])
+        assertEquals(-1073113, payload["badgeColor"])
+        assertTrue(FamilyShare.TELEMETRY_FIELDS.containsAll(payload.keys))
+    }
 }

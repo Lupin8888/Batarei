@@ -1,11 +1,12 @@
 /**
- * Staging RTDB emulator proof for family read-only history (`/family/history/{ownerUid}/{deviceKey}`):
- *  - Confirmed member A (Nick) can read member B's (Katya) saved meta, charges, nights, and multi-day series
+ * Staging RTDB emulator proof for one-way family read-only history (`/family/history/{ownerUid}/{deviceKey}`):
+ *  - Viewer A (Nick) can read member B's (Katya) saved meta, charges, nights, and multi-day series
  *    even when member B's device is offline.
- *  - Member A CANNOT write to member B's `/family/history/uidB` (strictly read-only).
- *  - Member A CANNOT enumerate parent `/family/history` or access member B's private `/s/uidB`.
- *  - Stranger (`uidX`) and revoked member are DENIED read & write on `/family/history/uidB`.
- *  - Owner B CANNOT inject arbitrary fields or invalid day keys into `/family/history/uidB`.
+ *  - Member B (Katya, NOT viewer) can read/write ONLY her own history and CANNOT read Nick's history.
+ *  - Viewer A CANNOT write to member B's `/family/history/uidB` (strictly read-only).
+ *  - Viewer A CANNOT enumerate parent `/family/history` or access member B's private `/s/uidB`.
+ *  - Revoking either Katya's membership OR Nick's viewer flag denies Nick read of `/family/history/uidKatya`.
+ *  - Stranger (`uidStranger`) is DENIED read & write.
  */
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -33,6 +34,7 @@ async function main() {
       const db = ctx.database();
       await set(ref(db, "family/config/members/uidNick"), true);
       await set(ref(db, "family/config/members/uidKatya"), true);
+      await set(ref(db, "family/config/viewers/uidNick"), true);
       await set(ref(db, "family/config/peers"), { uidNick: true, uidKatya: true });
       await set(ref(db, "s/uidKatya/analytics/devices/id_s23u/meta"), { name: "S23U", privateOnly: true });
     });
@@ -41,7 +43,7 @@ async function main() {
     const katya = env.authenticatedContext("uidKatya");
     const stranger = env.authenticatedContext("uidStranger");
 
-    // 1. Katya publishes her device meta, historical charge, night window, and multi-day series
+    // 1. Katya & Nick publish their own device history
     await assertSucceeds(
       set(ref(katya.database(), "family/history/uidKatya/id_s23u/meta"), {
         deviceId: "id_s23u",
@@ -49,6 +51,17 @@ async function main() {
         label: "S23U",
         owner: "Катя",
         ownerUid: "uidKatya",
+        kind: "phone",
+        lastSyncAt: 1797600000000,
+      }),
+    );
+    await assertSucceeds(
+      set(ref(nick.database(), "family/history/uidNick/id_zf8/meta"), {
+        deviceId: "id_zf8",
+        name: "ZF8",
+        label: "ZF8",
+        owner: "Ник",
+        ownerUid: "uidNick",
         kind: "phone",
         lastSyncAt: 1797600000000,
       }),
@@ -79,7 +92,7 @@ async function main() {
       }),
     );
 
-    // 2. Contract validation: reject bad day key, mismatched sid, or arbitrary child node
+    // 2. Contract validation
     await assertFails(
       set(ref(katya.database(), "family/history/uidKatya/id_s23u/days/bad-date"), {
         day: "bad-date",
@@ -99,11 +112,13 @@ async function main() {
       set(ref(katya.database(), "family/history/uidKatya/id_s23u/secret"), { leaked: true }),
     );
 
-    // 3. Offline availability: Katya's device goes offline, Nick reads all saved history read-only
+    // 3. One-way read: Nick (viewer) reads Katya's history; Katya reads own but NOT Nick's
     await assertSucceeds(get(ref(nick.database(), "family/history/uidKatya")));
     await assertSucceeds(get(ref(nick.database(), "family/history/uidKatya/id_s23u/charges/sid_1001")));
     await assertSucceeds(get(ref(nick.database(), "family/history/uidKatya/id_s23u/nights/1797375600000")));
     await assertSucceeds(get(ref(nick.database(), "family/history/uidKatya/id_s23u/days/2026-12-15")));
+    await assertSucceeds(get(ref(katya.database(), "family/history/uidKatya")));
+    await assertFails(get(ref(katya.database(), "family/history/uidNick")));
 
     // 4. Strict isolation: Nick CANNOT write Katya's history, enumerate parent, or read Katya's /s
     await assertFails(
@@ -128,16 +143,24 @@ async function main() {
       }),
     );
 
-    // 6. Revocation: once Katya is removed from members, Nick can no longer read her history
+    // 6. Revoking viewer role denies Nick from reading Katya's history while Katya keeps own access
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await update(ref(ctx.database()), { "family/config/viewers/uidNick": null });
+    });
+    await assertFails(get(ref(nick.database(), "family/history/uidKatya")));
+    await assertSucceeds(get(ref(katya.database(), "family/history/uidKatya")));
+
+    // Restore viewer, then revoke Katya's membership → Nick loses read again
     await env.withSecurityRulesDisabled(async (ctx) => {
       await update(ref(ctx.database()), {
+        "family/config/viewers/uidNick": true,
         "family/config/members/uidKatya": null,
         "family/config/peers/uidKatya": null,
       });
     });
     await assertFails(get(ref(nick.database(), "family/history/uidKatya")));
 
-    console.log("family_history_rules_test: PASS");
+    console.log("family_history_rules_test: PASS (one-way viewers)");
   } finally {
     await env.cleanup();
   }

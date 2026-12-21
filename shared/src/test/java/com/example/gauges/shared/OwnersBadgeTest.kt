@@ -63,22 +63,29 @@ class OwnersBadgeTest {
     }
 
     @Test
-    fun conflictingPublishedColorsUseFreshestRegardlessOfOrder() {
-        val staleKatya = 0xFFD4537E.toInt()
-        val olderPublished = 0xFFEF9F27.toInt()
-        val newerPublished = 0xFF1D9E75.toInt()
-        val localOwners = mapOf(
-            "ник" to Owner("ник", "Ник", "Н", Owners.palette[0]),
-            "катя" to Owner("катя", "Катя", "К", staleKatya),
+    fun chosenColorSurvivesLaterTelemetryFromAnotherDevice() {
+        val staleLocal = 0xFFD4537E.toInt()
+        val previousChosen = 0xFFEF9F27.toInt()
+        val newChosen = 0xFF1D9E75.toInt()
+        val phone = Gauge("S23U", Kind.PHONE, 75, ts = 1_000L, owner = "катя", badge = "К", badgeColor = previousChosen, sourceName = "f/uidK/S23U")
+        val other = Gauge("A56", Kind.PHONE, 70, ts = 1_100L, owner = "катя", badge = "К", badgeColor = previousChosen, sourceName = "f/uidK/A56")
+        val afterChoice = listOf(phone.copy(badgeColor = newChosen, ts = 2_000L), other)
+        val chosen = Owners.markingColor("катя", afterChoice, listOf(phone, other), staleLocal)
+        assertEquals(newChosen, chosen)
+
+        val laterOtherTelemetry = listOf(
+            phone.copy(badgeColor = newChosen, ts = 2_000L),
+            other.copy(pct = 40, ts = 9_000L),
         )
-        val older = Gauge("S23U", Kind.PHONE, 75, ts = 1_000L, owner = "катя", badge = "К", badgeColor = olderPublished, sourceName = "f/uidK/S23U")
-        val newer = Gauge("A56", Kind.PHONE, 70, ts = 2_000L, owner = "катя", badge = "К", badgeColor = newerPublished, sourceName = "f/uidK/A56")
-        val nick = Gauge("ZF8", Kind.PHONE, 80, ts = 3_000L, form = Form.FOLD, owner = "ник", badge = "Н", badgeColor = 0xFFD85A30.toInt(), sourceName = "ZF8")
-        for (rows in listOf(listOf(older, newer, nick), listOf(nick, newer, older), listOf(newer, nick, older))) {
-            val badged = Owners.applyBadges(rows, localOwners, authoritativeOwner = "ник")
-            assertEquals(newerPublished, badged.first { it.owner == "катя" && it.stableName == "f/uidK/S23U" }.badgeColor)
-            assertEquals(newerPublished, badged.first { it.owner == "катя" && it.stableName == "f/uidK/A56" }.badgeColor)
-            assertEquals(Owners.palette[0], badged.first { it.owner == "ник" }.badgeColor)
+        for (rows in listOf(laterOtherTelemetry, laterOtherTelemetry.reversed())) {
+            assertEquals(newChosen, Owners.markingColor("катя", rows, afterChoice, chosen))
+            val owners = mapOf(
+                "ник" to Owner("ник", "Ник", "Н", Owners.palette[0]),
+                "катя" to Owner("катя", "Катя", "К", chosen),
+            )
+            val badged = Owners.applyBadges(rows, owners, authoritativeOwner = "ник")
+            assertEquals(newChosen, badged.first { it.stableName == "f/uidK/S23U" }.badgeColor)
+            assertEquals(newChosen, badged.first { it.stableName == "f/uidK/A56" }.badgeColor)
         }
     }
 }

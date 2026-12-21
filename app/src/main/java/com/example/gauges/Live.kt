@@ -589,7 +589,10 @@ class LiveService : Service() {
         }
         val c = this
         val myRoot = Cloud.root() ?: return
-        Cloud.putOwner(c)
+        if (Cfg.p(c).getBoolean("ownerColorPending", false)) {
+            Cloud.putOwner(c)
+            Cfg.p(c).edit().putBoolean("ownerColorPending", false).apply()
+        }
         Cloud.putPhoneDiag(c)
         attachJob = scope.launch {
             // Geely до первого снимка устройств, чтобы круг машины не мигал пустым (нет доступа — просто без машины)
@@ -816,6 +819,18 @@ class LiveService : Service() {
         val dataChanged = remote != newRemote || owners != newOwners
         remote = newRemote
         owners = newOwners
+        val myKey = Cfg.ownerKey(c)
+        val remoteColor = newOwners[myKey]?.color ?: 0
+        if (ownersSnap != null && myKey.isNotEmpty() && remoteColor != 0 &&
+            remoteColor != Cfg.ownerColor(c) &&
+            !Cfg.p(c).getBoolean("ownerColorPending", false)
+        ) {
+            // Существующая синхронизация /s/{uid}/owners: другие телефоны того же аккаунта принимают выбранный цвет.
+            Cfg.p(c).edit().putInt("ownerColor", remoteColor).apply()
+            if (familyMembership == FamilyShare.Membership.Yes) republishOwnFamilyShowcase(c)
+        } else if (ownersSnap != null && myKey.isNotEmpty() && myKey !in newOwners) {
+            Cloud.putOwner(c)
+        }
         if (changed || dataChanged) rebuild(immediate = changed)
         if (oldName != Cfg.name(c)) Cloud.putPhoneDiag(c)
     }
@@ -876,9 +891,20 @@ class LiveService : Service() {
             // свой владелец известен сразу, даже до ответа Firebase
             val own = Cfg.ownerKey(c).takeIf { it.isNotEmpty() }?.let { k ->
                 mapOf(k to Owner(k, Cfg.ownerName(c), Owners.letter(Cfg.ownerName(c)), Cfg.ownerColor(c))) } ?: emptyMap()
+            val previous = Store.load(c)
+            val shown = previous.filter { FamilyShare.isForeignFamilyRow(it) && it.badgeColor != 0 }
+                .associate { it.owner to it.badgeColor }
+            val syncedOwners = (own + owners).toMutableMap()
+            for (owner in pack.rows.map { it.owner }.filter { it.isNotEmpty() && it != Cfg.ownerKey(c) }.distinct()) {
+                val shownColor = shown[owner] ?: syncedOwners[owner]?.color ?: 0
+                val color = Owners.markingColor(owner, pack.rows, previous, shownColor)
+                if (color == 0) continue
+                val base = syncedOwners[owner] ?: Owner(owner, owner, Owners.letter(owner), color)
+                syncedOwners[owner] = base.copy(color = color)
+            }
             val badged = Owners.applyBadges(
                 pack.rows.map { DeviceNames.apply(it, names) },
-                own + owners,
+                syncedOwners,
                 Cfg.ownerKey(c),
             )
             val sorted = badged.sortedWith(compareBy({ Kind.order.indexOf(it.kind) },

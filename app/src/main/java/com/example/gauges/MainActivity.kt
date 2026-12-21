@@ -192,6 +192,7 @@ class MainActivity : ComponentActivity() {
                                 if (!configured) putString("name", name.trim()).putString("watch", watch.trim())
                             }
                                 .putString("ownerName", owner.trim()).putInt("ownerColor", ownerColor)
+                                .putBoolean("ownerColorPending", true)
                                 .putString("form", form).apply()
                             configured = true
                             stopService(Intent(this@MainActivity, LiveService::class.java))

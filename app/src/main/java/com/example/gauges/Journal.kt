@@ -71,11 +71,18 @@ object Journal {
     /** Событие батареи: пишем, только если сменились %, температура, питание или статус (напряжение скачет постоянно). */
     fun onBattery(c: Context, i: Intent) {
         if (!on(c)) return
-        val r = snapshot(c, "bat", i)
+        onBattery(c, snapshot(c, "bat", i))
+    }
+
+    /** Перегрузка с уже снятым снимком, чтобы не опрашивать системные датчики повторно. */
+    fun onBattery(c: Context, r: Row) {
+        if (!on(c)) return
         val p = last
         if (p != null && p.pct == r.pct && p.t == r.t && p.plug == r.plug && p.st == r.st) return
         put(c, r)
     }
+
+    fun record(c: Context, r: Row) { if (on(c)) put(c, r) }
 
     fun event(c: Context, ev: String) { if (on(c)) put(c, snapshot(c, ev)) }
 

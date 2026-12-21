@@ -60,9 +60,9 @@ class LocalBackupTest {
         PhoneCirclePrefs.save(c, CirclePreferences(priority = listOf("phone|ZF8", "phone|S23U"), hidden = setOf("watch|old"), hideCar = false))
         Cfg.p(c).edit().putString("watchCfg", WatchCfg(scale = 1.15f, slots = mapOf(0 to "phone|ZF8", 1 to "phone|S23U"), ts = 123456L).toJson()).commit()
 
-        // Widget #101 with pinned slots and custom style
+        // Widget #101 with pinned slots and custom style (including rowMode)
         Slots.save(c, 101, mapOf(0 to "phone|ZF8", 1 to "phone|S23U"))
-        WCfg.save(c, 101, WSet(1.0f, true, 1.0f, 1.1f, 0.9f), WSet(1.25f, false, 0.4f, 1.2f, 0.95f))
+        WCfg.save(c, 101, WSet(1.0f, true, 1.0f, 1.1f, 0.9f, 0), WSet(1.25f, false, 0.4f, 1.2f, 0.95f, 2))
 
         // Seed charges.db (r + samples) and zamery.db (s) synchronously
         seedSql(c)
@@ -109,11 +109,13 @@ class LocalBackupTest {
         assertEquals(1.25f, w202.scale, 1e-4f)
         assertEquals(false, w202.bgOn)
         assertEquals(0.4f, w202.bgAlpha, 1e-4f)
+        assertEquals(2, w202.rowMode)
 
         // Saved widget profile can also be applied later to another newly placed widget #303
         assertTrue(LocalBackup.applySavedWidgetProfile(c, 0, 303))
         assertEquals(mapOf(0 to "phone|ZF8", 1 to "phone|S23U"), Slots.get(c, 303))
         assertEquals(1.25f, WCfg.of(c, 303).scale, 1e-4f)
+        assertEquals(2, WCfg.of(c, 303).rowMode)
 
         // SQLite databases restored intact
         val restoredCharges = Reports.allCharges(c)

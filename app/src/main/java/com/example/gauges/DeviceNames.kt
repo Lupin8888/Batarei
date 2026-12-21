@@ -32,8 +32,8 @@ internal object DeviceNames {
         if (names.isEmpty()) sourceName else names[key(kind, sourceName)] ?: sourceName
 
     fun apply(g: Gauge, names: Map<String, String>): Gauge {
-        // Чужие семейные строки: не подменять имя локальными deviceNames и не светить uid
-        if (!supported(g) || FamilyShare.isForeignFamilyRow(g)) return g
+        // Чужие семейные строки отсекаются внутри supported(g): не подменять имя и не светить uid
+        if (!supported(g)) return g
         val name = label(g.kind, g.stableName, names)
         return if (name == g.name) g else g.copy(name = name, sourceName = g.stableName)
     }

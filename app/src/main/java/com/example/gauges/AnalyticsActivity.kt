@@ -47,10 +47,10 @@ import kotlin.math.roundToInt
 private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
 /** Загружает свои удалённые устройства (`/s/{uid}/analytics/devices`) и устройства семьи (`/family/history/{peerUid}`). */
-private suspend fun loadAccessibleDevices(c: android.content.Context): List<AnalyticsSync.RemoteDevice> {
+private suspend fun loadAccessibleDevices(): List<AnalyticsSync.RemoteDevice> {
     if (!Cloud.active()) return emptyList()
     val own = runCatching {
-        Cloud.root()?.get()?.await()?.let { AnalyticsSync.parseDevices(it) }.orEmpty()
+        Cloud.root()?.child("analytics")?.child("devices")?.get()?.await()?.let { AnalyticsSync.parseOwnDevices(it) }.orEmpty()
     }.getOrDefault(emptyList())
     val myUid = Cloud.uid().orEmpty()
     val family = runCatching {
@@ -151,7 +151,7 @@ class AnalyticsActivity : ComponentActivity() {
             } else {
                 val remote = withContext(Dispatchers.IO) {
                     runCatching {
-                        val allDevices = loadAccessibleDevices(c)
+                        val allDevices = loadAccessibleDevices()
                         val meta = allDevices.find { it.selectionId == selectedDeviceKey }
                         val snap = when {
                             meta == null -> null
@@ -197,10 +197,66 @@ class AnalyticsActivity : ComponentActivity() {
             }
             if (remoteDevices.isEmpty() && Cloud.active()) {
                 remoteDevices = withContext(Dispatchers.IO) {
-                    runCatching { loadAccessibleDevices(c) }.getOrDefault(emptyList())
+                    runCatching { loadAccessibleDevices() }.getOrDefault(emptyList())
                 }
             }
             loading = false
+        }
+
+        if (showRangeDialog) {
+            val parseFmt = remember { SimpleDateFormat("dd.MM.yyyy", Locale("ru")).apply { isLenient = false } }
+            var fromText by remember(showRangeDialog) { mutableStateOf(parseFmt.format(Date(customFromMs))) }
+            var toText by remember(showRangeDialog) { mutableStateOf(parseFmt.format(Date(customToMs))) }
+            val parsedFrom = runCatching { parseFmt.parse(fromText.trim())?.time }.getOrNull()
+            val parsedTo = runCatching {
+                parseFmt.parse(toText.trim())?.time?.let { it + 86_399_999L }
+            }.getOrNull()
+            val validRange = parsedFrom != null && parsedTo != null && parsedFrom <= parsedTo
+            AlertDialog(
+                onDismissRequest = { showRangeDialog = false },
+                title = { Text("Произвольный период") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(3 to "3 дн", 14 to "14 дн", 60 to "60 дн", 90 to "90 дн").forEach { (days, lbl) ->
+                                OutlinedButton(
+                                    onClick = {
+                                        val nowTs = System.currentTimeMillis()
+                                        fromText = parseFmt.format(Date(nowTs - days.toLong() * 86_400_000L))
+                                        toText = parseFmt.format(Date(nowTs))
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) { Text(lbl, fontSize = 12.sp) }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = fromText,
+                            onValueChange = { fromText = it.take(10) },
+                            label = { Text("С (ДД.ММ.ГГГГ)") },
+                            singleLine = true,
+                            isError = parsedFrom == null,
+                        )
+                        OutlinedTextField(
+                            value = toText,
+                            onValueChange = { toText = it.take(10) },
+                            label = { Text("По (ДД.ММ.ГГГГ)") },
+                            singleLine = true,
+                            isError = parsedTo == null || (parsedFrom != null && parsedFrom > parsedTo),
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(enabled = validRange, onClick = {
+                        customFromMs = parsedFrom!!
+                        customToMs = parsedTo!!
+                        useCustomRange = true
+                        showRangeDialog = false
+                    }) { Text("Применить") }
+                },
+                dismissButton = {
+                    TextButton({ showRangeDialog = false }) { Text("Отмена") }
+                },
+            )
         }
 
         if (showDesignDialog) {
@@ -578,12 +634,13 @@ class AnalyticsActivity : ComponentActivity() {
                 }
 
                 if (!isLocal && remoteCharges.isNotEmpty()) {
+                    val chFmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Зарядки с другого устройства", style = MaterialTheme.typography.titleMedium)
                             remoteCharges.take(12).forEach { ch ->
                                 Text(
-                                    "${SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date(ch.start))} · " +
+                                    "${chFmt.format(Date(ch.start))} · " +
                                         "${ch.pct0}→${ch.pct1}% · ${ch.mah?.let { "$it мАч · " } ?: ""}" +
                                         "${ch.type} · ${ch.calText}",
                                     style = MaterialTheme.typography.bodySmall,

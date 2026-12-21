@@ -3,7 +3,6 @@ package com.example.gauges
 import android.content.Context
 import android.os.Build
 import com.example.gauges.shared.Kind
-import com.example.gauges.shared.fbKey
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.ServerValue
 import org.json.JSONObject
@@ -27,9 +26,6 @@ object AnalyticsSync {
     private const val PREF_PENDING = "analyticsPendingSids"
     private const val PREF_ACK = "analyticsAckSids"
     private val io = Executors.newSingleThreadExecutor()
-
-    @Deprecated("Используйте DeviceIdentity.stableId", ReplaceWith("DeviceIdentity.stableId(c)"))
-    fun deviceKey(name: String): String = fbKey(name)
 
     fun localDeviceKey(c: Context): String {
         val id = DeviceIdentity.stableId(c)
@@ -195,16 +191,11 @@ object AnalyticsSync {
         }
     }
 
-    /**
-     * Компактный ряд для удалённых графиков: суточные точки (не сырые samples).
-     * Адаптивная детализация: день → до 24 точек pct/temp; иначе bucket периода.
-     */
-    fun publishSeries(c: Context, samples: List<BatterySample>, maxPoints: Int = 48) {
-        if (!Cloud.active() || samples.isEmpty()) return
-        val key = localDeviceKey(c)
-        val sorted = samples.sortedBy { it.ts }
-        val step = ((sorted.last().ts - sorted.first().ts) / maxPoints.coerceAtLeast(1)).coerceAtLeast(60_000L)
-        val points = ArrayList<Map<String, Any?>>(maxPoints)
+    private fun downsampleSamples(sorted: List<BatterySample>, maxPoints: Int): List<Map<String, Any?>> {
+        if (sorted.isEmpty()) return emptyList()
+        val cap = maxPoints.coerceAtLeast(1)
+        val step = ((sorted.last().ts - sorted.first().ts) / cap).coerceAtLeast(60_000L)
+        val points = ArrayList<Map<String, Any?>>(cap)
         var bucketStart = sorted.first().ts
         var last: BatterySample? = null
         var tMin = Double.POSITIVE_INFINITY
@@ -233,6 +224,18 @@ object AnalyticsSync {
             }
         }
         flush(sorted.last().ts)
+        return points
+    }
+
+    /**
+     * Компактный ряд для удалённых графиков: суточные точки (не сырые samples).
+     * Адаптивная детализация: день → до 24 точек pct/temp; иначе bucket периода.
+     */
+    fun publishSeries(c: Context, samples: List<BatterySample>, maxPoints: Int = 48) {
+        if (!Cloud.active() || samples.isEmpty()) return
+        val key = localDeviceKey(c)
+        val sorted = samples.sortedBy { it.ts }
+        val points = downsampleSamples(sorted, maxPoints)
         val payload = mapOf(
             "schemaVer" to SCHEMA,
             "kind" to "dailyPctTemp",
@@ -275,10 +278,9 @@ object AnalyticsSync {
         val out = LinkedHashMap<String, Map<String, Any?>>(byDay.size)
         for ((dayKey, daySamples) in byDay) {
             val sorted = daySamples.sortedBy { it.ts }
-            val points: List<Map<String, Any?>>
-            if (sorted.size <= maxPointsPerDay) {
+            val points: List<Map<String, Any?>> = if (sorted.size <= maxPointsPerDay) {
                 // Keep original ticks when the day is already within the cap.
-                points = sorted.map { s ->
+                sorted.map { s ->
                     mapOf(
                         "t" to s.ts,
                         "pct" to s.pct,
@@ -288,37 +290,7 @@ object AnalyticsSync {
                     )
                 }
             } else {
-                val step = ((sorted.last().ts - sorted.first().ts) / maxPointsPerDay.coerceAtLeast(1)).coerceAtLeast(60_000L)
-                val downsampled = ArrayList<Map<String, Any?>>(maxPointsPerDay)
-                var bucketStart = sorted.first().ts
-                var last: BatterySample? = null
-                var tMin = Double.POSITIVE_INFINITY
-                var tMax = Double.NEGATIVE_INFINITY
-                fun flush(endTs: Long) {
-                    val s = last ?: return
-                    downsampled += mapOf(
-                        "t" to endTs,
-                        "pct" to s.pct,
-                        "tmin" to tMin.takeIf { it.isFinite() },
-                        "tmax" to tMax.takeIf { it.isFinite() },
-                        "plug" to s.plugged,
-                    )
-                    tMin = Double.POSITIVE_INFINITY
-                    tMax = Double.NEGATIVE_INFINITY
-                }
-                for (s in sorted) {
-                    while (s.ts >= bucketStart + step && last != null) {
-                        flush(bucketStart + step)
-                        bucketStart += step
-                    }
-                    last = s
-                    s.tempC?.let {
-                        if (it < tMin) tMin = it
-                        if (it > tMax) tMax = it
-                    }
-                }
-                flush(sorted.last().ts)
-                points = downsampled
+                downsampleSamples(sorted, maxPointsPerDay)
             }
             out[dayKey] = mapOf(
                 "schemaVer" to SCHEMA,
@@ -504,10 +476,13 @@ object AnalyticsSync {
             }
     }
 
-    fun parseDevices(s: DataSnapshot): List<RemoteDevice> {
-        val root = s.child(PATH).child("devices")
-        if (!root.exists()) return emptyList()
-        return parseDeviceNodes(root, ownerUid = null, isFamily = false)
+    fun parseDevices(s: DataSnapshot): List<RemoteDevice> =
+        parseOwnDevices(s.child(PATH).child("devices"))
+
+    /** Парсит свои устройства напрямую из `/s/{uid}/analytics/devices` без чтения всего корня `/s/{uid}`. */
+    fun parseOwnDevices(devicesSnap: DataSnapshot): List<RemoteDevice> {
+        if (!devicesSnap.exists()) return emptyList()
+        return parseDeviceNodes(devicesSnap, ownerUid = null, isFamily = false)
     }
 
     /** Парсит устройства из read-only семейной истории `/family/history/{ownerUid}`. */

@@ -182,9 +182,8 @@ object SensorDiagnostics {
     private fun statusText(st: Int) = when (st) {
         BatteryManager.BATTERY_STATUS_CHARGING -> "заряжается"
         BatteryManager.BATTERY_STATUS_DISCHARGING -> "разряд"
-        BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "не заряжается"
+        BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "не заряжается / порог"
         BatteryManager.BATTERY_STATUS_FULL -> "полный"
-        4 -> "удержание порога"
         else -> "неизвестно ($st)"
     }
 }

@@ -1,7 +1,5 @@
 package com.example.gauges
 
-import com.example.gauges.shared.tempText
-
 import android.annotation.SuppressLint
 import android.app.*
 import android.bluetooth.BluetoothDevice
@@ -23,9 +21,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.tasks.await
-import org.json.JSONObject
 import java.util.concurrent.TimeUnit
-import kotlin.math.abs
 
 // ───────── Настройки и локальный кэш ─────────
 object Cfg {
@@ -88,14 +84,8 @@ object Store {
  */
 object Cloud {
     val configured get() = BuildConfig.FB_DB_URL.isNotBlank()
-    /** Приложение стояло до 0.28 — только для текста подсказки о входе. */
-    var legacyUser = false; private set
 
     fun init(c: Context) {
-        val p = Cfg.p(c)
-        if (!p.contains("legacyChecked"))
-            p.edit().putBoolean("legacyUser", p.contains("name")).putBoolean("legacyChecked", true).apply()
-        legacyUser = p.getBoolean("legacyUser", false)
         if (!configured || FirebaseApp.getApps(c).isNotEmpty()) return
         FirebaseApp.initializeApp(c, FirebaseOptions.Builder()
             .setApiKey(BuildConfig.FB_API_KEY).setApplicationId(BuildConfig.FB_APP_ID)
@@ -221,7 +211,6 @@ object Cloud {
         return FamilyShare.parseLiveOwner(ownerUid, devices)
     }
 
-    /** Владелец этого телефона — в общий справочник (цвет и буква одинаковы на всех устройствах). */
     /** Диагностика (версии, ход обновления часов) — /diag в базе, чтобы проверять без доступа к устройствам. */
     fun diag(k: String, v: Map<String, Any?>) { try { targets().forEach { it.child("diag").child(k).setValue(v) } } catch (e: Exception) { } }
 
@@ -230,6 +219,7 @@ object Cloud {
         "code" to BuildConfig.VERSION_CODE, "seen" to Cfg.p(c).getInt("upCode", 0), "model" to Build.MODEL,
         "form" to Cfg.form(c), "ts" to ServerValue.TIMESTAMP))
 
+    /** Владелец этого телефона — в общий справочник (цвет и буква одинаковы на всех устройствах). */
     fun putOwner(c: Context) {
         if (Cfg.ownerKey(c).isEmpty()) return
         val n = Cfg.ownerName(c)
@@ -345,6 +335,7 @@ class LiveService : Service() {
     private var rebuildJob: Job? = null
     private val widgetCoalescer = WidgetUpdateCoalescer(scope) { updateAllWidgets(this@LiveService) }
     private var familyRepublished = false
+    private var notifChannelReady = false
     private val displayPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == PhoneCirclePrefs.KEY || key == StatusIcon.KEY) refreshNotification(Store.load(this))
     }
@@ -360,7 +351,7 @@ class LiveService : Service() {
             me = st
             plugged = nowPlugged
             val snap = Journal.snapshot(c, "bat", i)
-            Journal.onBattery(c, i)
+            Journal.onBattery(c, snap)
             Reports.recordSample(c, snap)
             Charges.sample(c, snap)   // отчёт о зарядке и «Критично» (0.41)
             GuidedCalibration.tick(c, snap.pct, snap.cc, snap.st, snap.cur, snap.t, snap.mv, snap.ts)
@@ -418,7 +409,7 @@ class LiveService : Service() {
             }
             val snap = Journal.snapshot(c, ev)
             Reports.recordSample(c, snap)
-            Journal.event(c, ev)
+            Journal.record(c, snap)
             ensureSampler()
         }
     }
@@ -445,7 +436,7 @@ class LiveService : Service() {
                 delay(intervalMs)
                 if (plugged) {
                     val snap = Journal.snapshot(this@LiveService, "tick")
-                    if (Journal.on(this@LiveService)) Journal.tick(this@LiveService)
+                    Journal.record(this@LiveService, snap)
                     Reports.recordSample(this@LiveService, snap)
                     if (snap.plug > 0) {
                         Charges.sample(this@LiveService, snap)
@@ -752,7 +743,7 @@ class LiveService : Service() {
             override fun onDataChange(s: DataSnapshot) {
                 familyPeers = Cloud.parseFamilyPeers(s)
                 syncFamilyPeerWatchers()
-                if (familyMembership == FamilyShare.Membership.Yes) republishOwnFamilyShowcase(c)
+                if (familyMembership == FamilyShare.Membership.Yes && !familyRepublished) republishOwnFamilyShowcase(c)
                 rebuild()
             }
             override fun onCancelled(e: DatabaseError) {
@@ -940,13 +931,16 @@ class LiveService : Service() {
     }
 
     private fun notification(text: String): Notification {
-        val nm = getSystemService(NotificationManager::class.java)
-        // 0.38: новый канал. Старый «live» был IMPORTANCE_MIN — у части телефонов Samsung такие значки
-        // не попадают в строку состояния; LOW — без звука, но значок показывается. На заблокированном экране содержимое скрыто.
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Онлайн-режим", NotificationManager.IMPORTANCE_LOW).apply {
-            setShowBadge(false); lockscreenVisibility = Notification.VISIBILITY_SECRET
-        })
-        if (nm.getNotificationChannel(OLD_CHANNEL) != null) nm.deleteNotificationChannel(OLD_CHANNEL)
+        if (!notifChannelReady) {
+            val nm = getSystemService(NotificationManager::class.java)
+            // 0.38: новый канал. Старый «live» был IMPORTANCE_MIN — у части телефонов Samsung такие значки
+            // не попадают в строку состояния; LOW — без звука, но значок показывается. На заблокированном экране содержимое скрыто.
+            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Онлайн-режим", NotificationManager.IMPORTANCE_LOW).apply {
+                setShowBadge(false); lockscreenVisibility = Notification.VISIBILITY_SECRET
+            })
+            if (nm.getNotificationChannel(OLD_CHANNEL) != null) nm.deleteNotificationChannel(OLD_CHANNEL)
+            notifChannelReady = true
+        }
         // значок в строке состояния — данные только этого устройства, вид из настроек (0.36, 0.37)
         return Notification.Builder(this, CHANNEL).setSmallIcon(StatusIcon.make(this, me) ?: Icon.createWithResource(this, com.example.gauges.shared.R.drawable.ic_g_phone))
             .setContentTitle("Батареи онлайн").setContentText(text).setOngoing(true)
@@ -1014,7 +1008,6 @@ class WatchListenerService : WearableListenerService() {
     }
 }
 
-/** Автозапуск после перезагрузки и обновления приложения. */
 /**
  * После перезагрузки и после установки обновления: поднять онлайн-сервис и сразу перерисовать все виджеты
  * новой версией. Виджеты на экране переустанавливать не нужно — система держит их по именам классов,
@@ -1023,8 +1016,9 @@ class WatchListenerService : WearableListenerService() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         val ev = if (i.action == Intent.ACTION_MY_PACKAGE_REPLACED) "upd" else "boot"
-        Journal.event(c, ev)
-        Reports.recordSample(c, Journal.snapshot(c, ev))
+        val snap = Journal.snapshot(c, ev)
+        Journal.record(c, snap)
+        Reports.recordSample(c, snap)
         LiveService.start(c)
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {

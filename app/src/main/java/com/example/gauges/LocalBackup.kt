@@ -16,7 +16,7 @@ import java.security.MessageDigest
  */
 object LocalBackup {
     const val SCHEMA_VERSION = 1
-    private val WIDGET_STYLE_PREFIXES = listOf("circleScale_w", "bgOn_w", "bgAlpha_w", "fsTemp_w", "fsCharge_w")
+    private val WIDGET_STYLE_PREFIXES = listOf("circleScale_w", "bgOn_w", "bgAlpha_w", "fsTemp_w", "fsCharge_w", "rowMode_w")
 
     data class Summary(
         val schemaVersion: Int,
@@ -27,12 +27,6 @@ object LocalBackup {
         val samples: Int,
         val journalRows: Int,
         val payloadSha256: String,
-    )
-
-    data class WidgetProfile(
-        val originalId: Int,
-        val slotsJson: String?,
-        val styles: Map<String, Any>,
     )
 
     fun exportJson(c: Context): String {
@@ -72,14 +66,14 @@ object LocalBackup {
                 when (v) {
                     is Float -> styles.put(baseKey, JSONObject().put("t", "f").put("v", v.toDouble()))
                     is Boolean -> styles.put(baseKey, JSONObject().put("t", "b").put("v", v))
+                    is Int -> styles.put(baseKey, JSONObject().put("t", "i").put("v", v))
                 }
             }
             wObj.put("styles", styles)
             widgetsJson.put(wObj)
         }
 
-        val chargesArr = exportChargesTable(c)
-        val samplesArr = exportSamplesTable(c)
+        val (chargesArr, samplesArr) = exportChargesAndSamples(c)
         val journalArr = exportJournalTable(c)
 
         val payload = JSONObject()
@@ -101,7 +95,9 @@ object LocalBackup {
             .toString()
     }
 
-    fun verify(rawJson: String): Summary {
+    fun verify(rawJson: String): Summary = verifyAndParse(rawJson).first
+
+    private fun verifyAndParse(rawJson: String): Pair<Summary, JSONObject> {
         val env = JSONObject(rawJson)
         val schema = env.optInt("schemaVersion", -1)
         require(schema == SCHEMA_VERSION) { "Неподдерживаемая версия резервной копии: $schema" }
@@ -111,7 +107,7 @@ object LocalBackup {
         val actualSha = sha256(payloadStr)
         require(actualSha == expectedSha) { "Контрольная сумма резервной копии не совпадает" }
         val payload = JSONObject(payloadStr)
-        return Summary(
+        val summary = Summary(
             schemaVersion = schema,
             deviceId = payload.optString("deviceId"),
             prefKeys = payload.optJSONArray("prefs")?.length() ?: 0,
@@ -121,17 +117,17 @@ object LocalBackup {
             journalRows = payload.optJSONArray("journal")?.length() ?: 0,
             payloadSha256 = actualSha,
         )
+        return summary to payload
     }
 
     /**
      * Восстанавливает все локальные данные после проверки контрольной суммы.
      * [widgetIdMap] задаёт соответствие «старый appWidgetId → новый appWidgetId» (если виджеты
      * были пересозданы после переустановки). Профили без явного маппинга сохраняются под прежним ID
-     * и в `pendingWidgetProfiles` для последующего применения.
+     * и в `backupWidgetProfiles` для последующего применения.
      */
     fun restoreJson(c: Context, rawJson: String, widgetIdMap: Map<Int, Int> = emptyMap()): Summary {
-        val summary = verify(rawJson)
-        val payload = JSONObject(JSONObject(rawJson).getString("payload"))
+        val (summary, payload) = verifyAndParse(rawJson)
 
         val prefs = Cfg.p(c)
         val ed = prefs.edit().clear()
@@ -185,6 +181,7 @@ object LocalBackup {
                 when (item.optString("t")) {
                     "f" -> ed.putFloat(targetKey, item.getDouble("v").toFloat())
                     "b" -> ed.putBoolean(targetKey, item.getBoolean("v"))
+                    "i" -> ed.putInt(targetKey, item.getInt("v"))
                 }
             }
         }
@@ -241,14 +238,15 @@ object LocalBackup {
         return helper.writableDatabase
     }
 
-    private fun exportChargesTable(c: Context): JSONArray {
-        val out = JSONArray()
-        if (!c.getDatabasePath("charges.db").exists()) return out
+    private fun exportChargesAndSamples(c: Context): Pair<JSONArray, JSONArray> {
+        val charges = JSONArray()
+        val samples = JSONArray()
+        if (!c.getDatabasePath("charges.db").exists()) return charges to samples
         val db = openChargesDb(c)
         try {
             db.rawQuery("SELECT ts, sid, json, sent FROM r ORDER BY ts ASC, id ASC", null).use { cur ->
                 while (cur.moveToNext()) {
-                    out.put(
+                    charges.put(
                         JSONObject()
                             .put("ts", cur.getLong(0))
                             .put("sid", if (cur.isNull(1)) JSONObject.NULL else cur.getString(1))
@@ -257,23 +255,12 @@ object LocalBackup {
                     )
                 }
             }
-        } finally {
-            db.close()
-        }
-        return out
-    }
-
-    private fun exportSamplesTable(c: Context): JSONArray {
-        val out = JSONArray()
-        if (!c.getDatabasePath("charges.db").exists()) return out
-        val db = openChargesDb(c)
-        try {
             db.rawQuery(
                 "SELECT ts, el, up, ev, pct, t, mv, plug, st, cur, cc, cyc, scr, dnd FROM samples ORDER BY ts ASC",
                 null,
             ).use { cur ->
                 while (cur.moveToNext()) {
-                    out.put(
+                    samples.put(
                         JSONObject()
                             .put("ts", cur.getLong(0))
                             .put("el", cur.getLong(1))
@@ -295,7 +282,7 @@ object LocalBackup {
         } finally {
             db.close()
         }
-        return out
+        return charges to samples
     }
 
     private fun exportJournalTable(c: Context): JSONArray {

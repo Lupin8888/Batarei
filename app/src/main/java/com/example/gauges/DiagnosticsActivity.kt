@@ -43,7 +43,7 @@ class DiagnosticsActivity : ComponentActivity() {
         LaunchedEffect(Unit) {
             while (true) {
                 delay(2_000)
-                snap = SensorDiagnostics.probe(c)
+                snap = withContext(Dispatchers.IO) { SensorDiagnostics.probe(c) }
             }
         }
         val fmt = remember { SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault()) }

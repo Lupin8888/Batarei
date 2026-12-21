@@ -17,7 +17,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -57,12 +59,19 @@ class CalibrationLabActivity : ComponentActivity() {
         LaunchedEffect(Unit) {
             while (true) {
                 delay(2_000)
-                snap = SensorDiagnostics.probe(c)
-                passport = CalibrationPassport.load(c)
-                guided = GuidedCalibration.load(c)
-                if (tab == Tab.CAPACITY || tab == Tab.CHARGERS || tab == Tab.HISTORY) {
-                    charges = Reports.allCharges(c)
+                val needCharges = tab == Tab.CAPACITY || tab == Tab.CHARGERS || tab == Tab.HISTORY
+                val (nextSnap, nextPassport, nextGuided) = withContext(Dispatchers.IO) {
+                    Triple(
+                        SensorDiagnostics.probe(c),
+                        CalibrationPassport.load(c),
+                        GuidedCalibration.load(c),
+                    )
                 }
+                val nextCharges = if (needCharges) withContext(Dispatchers.IO) { Reports.allCharges(c) } else null
+                snap = nextSnap
+                passport = nextPassport
+                guided = nextGuided
+                if (nextCharges != null) charges = nextCharges
             }
         }
 

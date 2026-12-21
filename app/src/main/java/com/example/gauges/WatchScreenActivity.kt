@@ -205,7 +205,7 @@ class WatchScreenActivity : ComponentActivity() {
                     visible.forEach { g ->
                         val here = current != null && WatchGrid.key(current) == WatchGrid.key(g)
                         ListItem(headlineContent = { Text(g.name + if (here) "  ✓" else "") },
-                            supportingContent = { Text(listOf(kindName(g), tempText(g.temp)).filter { it.isNotEmpty() }.joinToString(" · ")) },
+                            supportingContent = { Text(listOf(deviceKindLabel(g.kind), tempText(g.temp)).filter { it.isNotEmpty() }.joinToString(" · ")) },
                             trailingContent = { Text("${g.pct}%") },
                             modifier = Modifier.clickable { commit(cfg.withSlot(i, WatchGrid.key(g), ren)); pick = null })
                     }
@@ -215,9 +215,5 @@ class WatchScreenActivity : ComponentActivity() {
                 }
             })
         }
-    }
-
-    private fun kindName(g: Gauge) = when (g.kind) {
-        Kind.WATCH -> "часы"; Kind.CAR -> "заряд машины"; Kind.FUEL -> "топливо"; Kind.BT -> "Bluetooth"; else -> "телефон"
     }
 }

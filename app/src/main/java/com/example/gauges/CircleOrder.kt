@@ -37,6 +37,14 @@ internal fun ownershipTag(g: Gauge): String = when {
     else -> "Мои"
 }
 
+internal fun deviceKindLabel(kind: String): String = when (kind) {
+    Kind.WATCH -> "часы"
+    Kind.CAR -> "заряд машины"
+    Kind.FUEL -> "топливо"
+    Kind.BT -> "Bluetooth"
+    else -> "телефон"
+}
+
 object PhoneCirclePrefs {
     const val KEY = "circlePresentation"
 

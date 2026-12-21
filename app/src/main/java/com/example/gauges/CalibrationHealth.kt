@@ -91,11 +91,11 @@ object CalibrationHealth {
         findings += currentUnitFindings(sorted, cal)
 
         // Стабильность коэффициентов
-        val calStable = cal.known && cal.bad < 3 && coefficientCv(cal.ks) <= K_CV_UNSTABLE
+        val calStable = cal.known && cal.bad < 3 && (CalibrationPassport.coefficientCv(cal.ks) ?: 0.0) <= K_CV_UNSTABLE
         findings += calibrationFindings(cal, androidFingerprint, calStable)
 
         // Напряжение
-        findings += voltageFindings(sorted, charges)
+        findings += voltageFindings(sorted)
 
         // Достоверность мощности
         findings += powerFindings(charges, cal)
@@ -115,8 +115,7 @@ object CalibrationHealth {
 
         // Hold-отсев на истории (по тексту hold / care sessions)
         val holdHeavy = charges.count { it.hold.contains("%") && extractHoldMinutes(it.hold) >= it.durationMin * 0.35 }
-        val rejectedNotes = charges.count { it.calText.contains("удержание", ignoreCase = true) || !it.calKnown && it.hold.isNotBlank() }
-        val holdRejectOk = holdHeavy == 0 || rejectedNotes >= 0 // сам gate в ChargeMath; здесь информируем
+        val holdRejectOk = true // gate работает в ChargeMath; здесь информируем по истории
         if (holdHeavy > 0) {
             findings += Finding(
                 "hold", Severity.INFO, "Сессии с удержанием порога",
@@ -218,15 +217,6 @@ object CalibrationHealth {
         return steps
     }
 
-    private fun coefficientCv(ks: List<Double>): Double {
-        if (ks.size < 2) return 0.0
-        val m = ks.average()
-        if (abs(m) < 1e-9) return 0.0
-        val varSum = ks.sumOf { val d = it - m; d * d }
-        val sd = kotlin.math.sqrt(varSum / (ks.size - 1))
-        return sd / abs(m)
-    }
-
     private fun stuckFindings(samples: List<BatterySample>): List<Finding> {
         val out = mutableListOf<Finding>()
         val charging = samples.filter { it.plugged && it.cur != null }
@@ -317,7 +307,7 @@ object CalibrationHealth {
                 "Три подряд отклонения k >25% от медианы",
                 "Контролируемая сессия без порога")
             !stable -> out += Finding("cal", Severity.WARN, "Нестабильный коэффициент",
-                "CV(k)=${"%.2f".format(coefficientCv(cal.ks))} при n=${cal.ks.size}",
+                "CV(k)=${"%.2f".format(CalibrationPassport.coefficientCv(cal.ks) ?: 0.0)} при n=${cal.ks.size}",
                 "Ещё 1–2 чистые зарядки")
             else -> out += Finding("cal", Severity.OK, "Калибровка стабильна",
                 "×${"%.2f".format(cal.k)}, n=${cal.ks.size}, ${if (cal.unit == 1000) "мкА" else "мА"}")
@@ -325,7 +315,7 @@ object CalibrationHealth {
         return out
     }
 
-    private fun voltageFindings(samples: List<BatterySample>, charges: List<ChargeRecord>): List<Finding> {
+    private fun voltageFindings(samples: List<BatterySample>): List<Finding> {
         val fromSamples = samples.mapNotNull { it.mv }
         if (fromSamples.isEmpty()) {
             return listOf(Finding("mv", Severity.INFO, "Напряжение", "Нет EXTRA_VOLTAGE в samples"))

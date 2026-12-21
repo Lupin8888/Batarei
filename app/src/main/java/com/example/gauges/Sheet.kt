@@ -61,16 +61,11 @@ object Sheet {
     /** Отправить всё, что ждёт. Вызывать из фонового потока. */
     @Synchronized fun flush(c: Context) {
         if (!connected(c) || id.isBlank()) return
-        val rows = Reports.unsent(c).filter { (_, json) ->
-            val sid = json.optString("sid")
-            !alreadySentSid(c, sid)
+        val (alreadySent, rows) = Reports.unsent(c).partition { (_, json) ->
+            alreadySentSid(c, json.optString("sid"))
         }
-        if (rows.isEmpty()) {
-            // Все «неотправленные» уже есть в sid-кэше — пометить sent, чтобы не крутить flush.
-            val stuck = Reports.unsent(c)
-            if (stuck.isNotEmpty()) Reports.markSent(c, stuck.map { it.first })
-            return
-        }
+        if (alreadySent.isNotEmpty()) Reports.markSent(c, alreadySent.map { it.first })
+        if (rows.isEmpty()) return
         var tok = token(c) ?: return
         var code = append(tok, rows.map { row(it.second) })
         if (code.first == 401) { try { GoogleAuthUtil.clearToken(c, tok) } catch (e: Exception) { }; tok = token(c) ?: return; code = append(tok, rows.map { row(it.second) }) }
@@ -127,10 +122,6 @@ object Sheet {
             BuildConfig.VERSION_NAME,
         )
     }
-
-    /** Строка сводного отчёта для листа «Сводка» (день / неделя / месяц). */
-    internal fun summaryRow(dev: String, owner: String, report: PeriodReport, nowMs: Long = System.currentTimeMillis()): JSONArray =
-        JSONArray(summaryValues(dev, owner, report, nowMs))
 
     /**
      * Сводный отчёт периода.

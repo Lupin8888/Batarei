@@ -1,7 +1,6 @@
 package com.example.gauges
 
 import kotlin.math.abs
-import kotlin.math.sqrt
 
 /**
  * Персональный baseline и умные алерты деградации (ТЗ §4).
@@ -394,12 +393,5 @@ object BaselineAlerts {
             actions = actions,
             fingerprint = "${kind.name}-$level-$streak",
         )
-    }
-
-    /** Вспомогательная оценка разброса для тестов/доков. */
-    fun sampleStd(values: List<Double>): Double? {
-        if (values.size < 2) return null
-        val m = values.average()
-        return sqrt(values.sumOf { val d = it - m; d * d } / (values.size - 1))
     }
 }

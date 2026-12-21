@@ -258,7 +258,7 @@ object Charges {
             .put("min", durMin.roundToInt()).put("pct0", pct0).put("pct1", pct1).put("pctMax", s.i("pctMax", pct1))
             .put("mah", if (dcc.isNaN()) JSONObject.NULL else dcc.roundToInt())
             .put("type", plugText(s.i("plug")) + if (s.l("plugMix") != 0L) " (смена)" else "")
-            .put("avgW", round1(avgW)).put("peakW", round1(peakW)).put("peakA", round1(peakA))
+            .put("avgW", ChargeMath.round1(avgW)).put("peakW", ChargeMath.round1(peakW)).put("peakA", ChargeMath.round1(peakA))
             .put("speed", speed ?: JSONObject.NULL)
             .put("tmin", tmin ?: JSONObject.NULL).put("tmax", tmax ?: JSONObject.NULL)
             .put("hold", if (s.i("holdPct", -1) >= 0) "${s.i("holdPct")}% · ${holdMin.roundToInt()} мин" else "")
@@ -266,7 +266,7 @@ object Charges {
             .put("calKnown", cal.known)
             .put("capEst", capEst ?: JSONObject.NULL)
             .put("cyc", s.i("cyc", -1).let { if (it <= 0) -1 else it }).put("ver", BuildConfig.VERSION_NAME)
-            .put("holdRatio", round1(holdRatio * 100.0) / 100.0)
+            .put("holdRatio", ChargeMath.round1(holdRatio * 100.0) / 100.0)
             .put("calRejected", calNote.startsWith("без калибровки"))
         Reports.add(c, rep)
         AnalyticsSync.publishCharge(c, rep)
@@ -301,7 +301,6 @@ object Charges {
     }
 
     fun plugText(p: Int) = when (p) { 1 -> "провод (сеть)"; 2 -> "провод (USB)"; 4 -> "беспроводная"; 8 -> "док"; else -> "—" }
-    private fun round1(v: Double) = (v * 10).roundToInt() / 10.0
 }
 
 /** Готовые отчёты о зарядках и событийная телеметрия для аналитики: charges.db (v2, обратная совместимость с v1). */

@@ -717,7 +717,7 @@ object BatteryAnalytics {
             ?: detectNightDrain(samples, timeZone)
         val avgNight = nightWindows.takeIf { it.isNotEmpty() }?.map { it.drainPctPerHour }?.average()?.let(ChargeMath::round2)
         val health = assessHealth(allCharges, charges, measuredHardwareCycles, designCapacityMah)
-        val buckets = buildBuckets(period, windowStart, nowMs, samples, charges, nightWindows, timeZone)
+        val buckets = buildBuckets(windowStart, nowMs, samples, charges, nightWindows, timeZone)
 
         return PeriodReport(
             period = period,
@@ -756,7 +756,6 @@ object BatteryAnalytics {
     }
 
     private fun buildBuckets(
-        period: ReportPeriod,
         windowStart: Long,
         nowMs: Long,
         samples: List<BatterySample>,

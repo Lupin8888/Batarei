@@ -14,7 +14,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.glance.action.ActionParameters
 import com.example.gauges.shared.CircleSlots
-import com.example.gauges.shared.Kind
 import com.example.gauges.shared.tempText
 import kotlinx.coroutines.launch
 
@@ -140,10 +139,7 @@ class PickActivity : ComponentActivity() {
         onClick: () -> Unit,
     ) {
         val here = current != null && Slots.key(current) == Slots.key(g)
-        val kind = when (g.kind) {
-            Kind.WATCH -> "часы"; Kind.CAR -> "заряд машины"; Kind.FUEL -> "топливо"
-            Kind.BT -> "Bluetooth"; else -> "телефон"
-        }
+        val kind = deviceKindLabel(g.kind)
         ListItem(
             headlineContent = {
                 Row(

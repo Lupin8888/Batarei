@@ -10,9 +10,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.glance.*
-import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
@@ -27,7 +25,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.asin
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -268,11 +265,6 @@ object ArcRenderer {
             GaugeArt.drawGauge(c, cv, cx, cy, g.d, gg, st.fsTemp, st.fsCharge, halo)
         }
         return bmp
-    }
-
-    private fun lighten(c: Int): Int {
-        val hsv = FloatArray(3); Color.colorToHSV(c, hsv); hsv[1] *= 0.75f; hsv[2] = min(1f, hsv[2] * 1.15f)
-        return Color.HSVToColor(hsv)
     }
 }
 

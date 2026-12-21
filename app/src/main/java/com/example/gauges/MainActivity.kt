@@ -280,9 +280,10 @@ class MainActivity : ComponentActivity() {
                         var queue by remember { mutableIntStateOf(0) }
                         LaunchedEffect(Unit) {
                             while (true) {
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    reps = Reports.last(this@MainActivity, 3); queue = Reports.pending(this@MainActivity)
+                                val (latestReps, pendingCount) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    Reports.last(this@MainActivity, 3) to Reports.pending(this@MainActivity)
                                 }
+                                reps = latestReps; queue = pendingCount
                                 calText = Charges.cal(this@MainActivity).text(); sheetSt = Sheet.status(this@MainActivity)
                                 kotlinx.coroutines.delay(3_000)
                             }
@@ -347,12 +348,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
-@androidx.compose.runtime.Composable
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
 private fun StatusIconChips(sel: String, onPick: (String) -> Unit) {
-    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         StatusIcon.modes.forEach { (k, t) ->
-            androidx.compose.material3.FilterChip(sel == k, { onPick(k) }, label = { androidx.compose.material3.Text(t) })
+            FilterChip(sel == k, { onPick(k) }, label = { Text(t) })
         }
     }
 }

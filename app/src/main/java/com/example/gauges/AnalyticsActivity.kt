@@ -138,6 +138,7 @@ class AnalyticsActivity : ComponentActivity() {
                         allCharges = allCharges,
                         measuredHardwareCycles = hwCycles,
                         designCapacityMah = designCap,
+                        isCustomRange = useCustomRange,
                     )
                     Triple(s, r, allCharges)
                 }
@@ -183,6 +184,7 @@ class AnalyticsActivity : ComponentActivity() {
                             precomputedNights = remoteNights,
                             measuredHardwareCycles = null,
                             designCapacityMah = null,
+                            isCustomRange = useCustomRange,
                         )
                         Quad(allDevices, filteredCharges, summary to liveSnap, Triple(meta, r, remoteSamples))
                     }.getOrNull()
@@ -419,7 +421,7 @@ class AnalyticsActivity : ComponentActivity() {
                         }
                         if (samples.size < 2) {
                             Text(
-                                "Недостаточно точек за период «${rep.period.label}» (сейчас: ${samples.size}). " +
+                                "Недостаточно точек за период «${rep.periodLabel()}» (сейчас: ${samples.size}). " +
                                     "Замеры накапливаются автоматически по событиям батареи без дополнительного расхода.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -455,7 +457,7 @@ class AnalyticsActivity : ComponentActivity() {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Отчёт · ${rep.period.label}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                            Text("Отчёт · ${rep.periodLabel()}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                             Text("дней с данными: ${rep.daysWithData}", style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -531,7 +533,7 @@ class AnalyticsActivity : ComponentActivity() {
                         }
                         if (rep.nightWindows.isEmpty()) {
                             Text(
-                                "За период «${rep.period.label}» нет завершённых ночных интервалов (≥ 3 ч без ЗУ, экран выключен, 22:00–09:00 или «Не беспокоить»).",
+                                "За период «${rep.periodLabel()}» нет завершённых ночных интервалов (≥ 3 ч без ЗУ, экран выключен, 22:00–09:00 или «Не беспокоить»).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -569,7 +571,7 @@ class AnalyticsActivity : ComponentActivity() {
                             DataOrigin.MEASURED,
                         )
                         MetricLine(
-                            "Расчётные циклы за «${rep.period.label}»",
+                            "Расчётные циклы за «${rep.periodLabel()}»",
                             "%.2f".format(h.equivalentCyclesInWindow),
                             DataOrigin.CALCULATED,
                         )

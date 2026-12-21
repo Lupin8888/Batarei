@@ -163,11 +163,11 @@ object Cloud {
 
     @Volatile var familyMemberConfirmed: Boolean = false
 
-    fun put(g: Gauge, publishFamily: Boolean = familyMemberConfirmed) {
+    fun put(g: Gauge, publishFamily: Boolean = familyMemberConfirmed, onFamilyFailure: (() -> Unit)? = null) {
         val v = mapOf("name" to g.name, "kind" to g.kind, "pct" to g.pct, "temp" to g.temp,
             "charging" to g.charging, "ts" to ServerValue.TIMESTAMP, "owner" to g.owner, "form" to g.form)
         targets().forEach { it.child("devices").child(key(g.name)).setValue(v) }
-        if (publishFamily) putFamilyLive(g)
+        if (publishFamily) putFamilyLive(g, onFamilyFailure)
     }
 
     /**
@@ -175,13 +175,18 @@ object Cloud {
      * Phone/watch через [put]; BT — при реальном BATTERY_LEVEL; Geely не пишется.
      * Rules на сервере режут не-членов; клиент не хардкодит список семьи.
      */
-    fun putFamilyLive(g: Gauge) {
-        val id = uid() ?: return
+    fun putFamilyLive(g: Gauge, onFailure: (() -> Unit)? = null) {
+        val id = uid()
+        if (id == null) { onFailure?.invoke(); return }
         val snap = FamilyShare.snapshotFromGauge(id, g) ?: return
+        val ref = familyLive()?.child(id)?.child(key(snap.deviceKey))
+        if (ref == null) { onFailure?.invoke(); return }
         val payload = FamilyShare.toFirebaseMap(snap).toMutableMap()
         payload["ts"] = ServerValue.TIMESTAMP
-        runCatching {
-            familyLive()?.child(id)?.child(key(snap.deviceKey))?.setValue(payload)
+        try {
+            ref.setValue(payload).addOnFailureListener { onFailure?.invoke() }
+        } catch (_: Exception) {
+            onFailure?.invoke()
         }
     }
 
@@ -334,7 +339,7 @@ class LiveService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var rebuildJob: Job? = null
     private val widgetCoalescer = WidgetUpdateCoalescer(scope) { updateAllWidgets(this@LiveService) }
-    private var familyRepublished = false
+    private val publishedFamilyShowcase = mutableMapOf<String, FamilyShare.Snapshot>()
     private var notifChannelReady = false
     private val displayPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == PhoneCirclePrefs.KEY || key == StatusIcon.KEY) refreshNotification(Store.load(this))
@@ -362,9 +367,20 @@ class LiveService : Service() {
                 tempText(prev.temp) != tempText(st.temp)
             if (changed) {
                 sentMe = st
-                Cloud.put(Gauge(Cfg.sourceName(c), Kind.PHONE, st.pct, st.temp, st.charging, System.currentTimeMillis(),
+                val phoneGauge = Gauge(Cfg.sourceName(c), Kind.PHONE, st.pct, st.temp, st.charging, System.currentTimeMillis(),
                     form = Cfg.form(c), owner = Cfg.ownerKey(c),
-                    badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c)))
+                    badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c))
+                if (familyMembership == FamilyShare.Membership.Yes) {
+                    val familySnap = Cloud.uid()?.let { FamilyShare.snapshotFromGauge(it, phoneGauge) }
+                    if (familySnap != null) publishedFamilyShowcase[familySnap.deviceKey] = familySnap
+                    Cloud.put(phoneGauge, publishFamily = true) {
+                        if (familySnap != null) scope.launch {
+                            FamilyShare.invalidateShowcaseKey(publishedFamilyShowcase, familySnap.deviceKey, familySnap)
+                        }
+                    }
+                } else {
+                    Cloud.put(phoneGauge, publishFamily = false)
+                }
                 rebuild()
             }
         }
@@ -384,11 +400,20 @@ class LiveService : Service() {
                         val g = Gauge(name, Kind.BT, lvl, ts = System.currentTimeMillis(), owner = Cfg.ownerKey(c),
                             badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c), sourceName = d.address)
                         bt[d.address] = g
-                        if (familyMembership == FamilyShare.Membership.Yes) Cloud.putFamilyLive(g)   // только при подтверждённом членстве и реальном BATTERY_LEVEL
+                        if (familyMembership == FamilyShare.Membership.Yes) {
+                            val snap = Cloud.uid()?.let { FamilyShare.snapshotFromGauge(it, g) }
+                            if (snap != null) publishedFamilyShowcase[snap.deviceKey] = snap
+                            Cloud.putFamilyLive(g) {   // только при подтверждённом членстве и реальном BATTERY_LEVEL
+                                if (snap != null) scope.launch {
+                                    FamilyShare.invalidateShowcaseKey(publishedFamilyShowcase, snap.deviceKey, snap)
+                                }
+                            }
+                        }
                     }
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                     bt.remove(d.address)
+                    publishedFamilyShowcase.remove(d.address)
                     if (familyMembership == FamilyShare.Membership.Yes) Cloud.clearFamilyLive(d.address)
                 }
             }
@@ -571,7 +596,7 @@ class LiveService : Service() {
         ownersSnap = null
         renamedSnap = null
         deviceNamesSnap = null
-        familyRepublished = false
+        publishedFamilyShowcase.clear()
         if (uid.isNullOrBlank()) {
             Cloud.familyMemberConfirmed = false
             familyMembership = FamilyShare.Membership.Unknown
@@ -630,7 +655,7 @@ class LiveService : Service() {
                     Cloud.familyMemberConfirmed = false
                     familyMembership = FamilyShare.Membership.No
                     familyViewer = FamilyShare.Membership.No
-                    familyRepublished = false
+                    publishedFamilyShowcase.clear()
                     clearFamilyPeersWatcher()
                     Store.clearFamilyCache(c)
                     rebuild(immediate = true)
@@ -640,13 +665,13 @@ class LiveService : Service() {
                     Cloud.familyMemberConfirmed = joined
                     familyMembership = if (joined) FamilyShare.Membership.Yes else FamilyShare.Membership.No
                     if (!joined) {
-                        familyRepublished = false
+                        publishedFamilyShowcase.clear()
                         clearFamilyPeersWatcher()
                         Store.clearFamilyCache(c)
                     } else {
                         ensureFamilyPeersWatcher(c)
                         syncFamilyPeerWatchers()
-                        if (prev != FamilyShare.Membership.Yes) republishOwnFamilyShowcase(c)
+                        republishOwnFamilyShowcase(c, force = prev != FamilyShare.Membership.Yes)
                     }
                     rebuild(immediate = true)
                 }
@@ -696,10 +721,11 @@ class LiveService : Service() {
         return DeviceIdentity.aliases(c) + DeviceIdentity.legacyKey(c) + fbKey(Cfg.sourceName(c))
     }
 
-    /** При входе в семью / старте — сразу CURRENT snapshot со значком владельца, не ждать смены pct/temp. */
-    private fun republishOwnFamilyShowcase(c: Context) {
+    /** При входе в семью / догрузке устройств / смене цвета — публикует только новые или изменившиеся снимки. */
+    private fun republishOwnFamilyShowcase(c: Context, force: Boolean = false) {
         if (familyMembership != FamilyShare.Membership.Yes) return
-        familyRepublished = true
+        val uid = Cloud.uid().orEmpty()
+        if (uid.isBlank()) return
         val myName = Cfg.sourceName(c)
         val current = me?.let {
             Gauge(
@@ -717,12 +743,20 @@ class LiveService : Service() {
         }
         val collapsed = FamilyShare.collapseDuplicateTablets(
             ownShowcase,
-            Cloud.uid().orEmpty(),
+            uid,
             Cloud.renamedLocal(c),
             confirmedTabletKeys(c),
         )
-        collapsed.forEach { Cloud.putFamilyLive(enrichOwnBadge(c, it)) }
-        bt.values.forEach { Cloud.putFamilyLive(enrichOwnBadge(c, it)) }
+        val candidates = collapsed.map { enrichOwnBadge(c, it) } + bt.values.map { enrichOwnBadge(c, it) }
+        FamilyShare.diffShowcaseToPublish(uid, candidates, publishedFamilyShowcase, force = force)
+            .forEach { gauge ->
+                val cached = publishedFamilyShowcase[gauge.stableName]
+                Cloud.putFamilyLive(gauge) {
+                    if (cached != null) scope.launch {
+                        FamilyShare.invalidateShowcaseKey(publishedFamilyShowcase, cached.deviceKey, cached)
+                    }
+                }
+            }
     }
 
     private fun clearFamilyPeersWatcher() {
@@ -743,7 +777,7 @@ class LiveService : Service() {
             override fun onDataChange(s: DataSnapshot) {
                 familyPeers = Cloud.parseFamilyPeers(s)
                 syncFamilyPeerWatchers()
-                if (familyMembership == FamilyShare.Membership.Yes && !familyRepublished) republishOwnFamilyShowcase(c)
+                if (familyMembership == FamilyShare.Membership.Yes) republishOwnFamilyShowcase(c)
                 rebuild()
             }
             override fun onCancelled(e: DatabaseError) {
@@ -824,7 +858,10 @@ class LiveService : Service() {
         } else if (ownersSnap != null && myKey.isNotEmpty() && myKey !in newOwners) {
             Cloud.putOwner(c)
         }
-        if (changed || dataChanged) rebuild(immediate = changed)
+        if (changed || dataChanged) {
+            if (familyMembership == FamilyShare.Membership.Yes) republishOwnFamilyShowcase(c)
+            rebuild(immediate = changed)
+        }
         if (oldName != Cfg.name(c)) Cloud.putPhoneDiag(c)
     }
 
@@ -905,7 +942,7 @@ class LiveService : Service() {
             pack.rows.filter { FamilyShare.isForeignFamilyRow(it) && it.badgeColor != 0 }
                 .forEach { lastPublishedBadge[it.stableName] = it.badgeColor }
             Store.save(c, sorted)
-            if (familyMembership == FamilyShare.Membership.Yes && !familyRepublished) {
+            if (familyMembership == FamilyShare.Membership.Yes) {
                 republishOwnFamilyShowcase(c)
             }
             refreshNotification(sorted)

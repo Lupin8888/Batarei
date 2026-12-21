@@ -200,7 +200,20 @@ data class PeriodReport(
     val health: HealthAssessment,
     val buckets: List<PeriodBucket>,
     val hasUncalibratedPower: Boolean,
-)
+    val isCustomRange: Boolean = false,
+) {
+    fun periodLabel(timeZone: TimeZone = TimeZone.getDefault()): String {
+        if (!isCustomRange) return period.label
+        val fmt = SimpleDateFormat("dd.MM.yy", Locale("ru")).apply { this.timeZone = timeZone }
+        return "${fmt.format(Date(windowStartTs))}–${fmt.format(Date(windowEndTs))}"
+    }
+
+    fun periodCode(timeZone: TimeZone = TimeZone.getDefault()): String {
+        if (!isCustomRange) return period.name.lowercase(Locale.US)
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { this.timeZone = timeZone }
+        return "custom_${fmt.format(Date(windowStartTs))}_${fmt.format(Date(windowEndTs))}"
+    }
+}
 
 object ChargeMath {
     const val MIN_CAPACITY_DELTA_PCT = 30
@@ -604,6 +617,7 @@ object BatteryAnalytics {
         measuredHardwareCycles = measuredHardwareCycles,
         designCapacityMah = designCapacityMah,
         timeZone = timeZone,
+        isCustomRange = false,
     )
 
     /** Формирует отчёт за произвольный период [fromMs..toMs] (включая удалённые/семейные данные). */
@@ -617,6 +631,7 @@ object BatteryAnalytics {
         measuredHardwareCycles: Int? = null,
         designCapacityMah: Int? = null,
         timeZone: TimeZone = TimeZone.getDefault(),
+        isCustomRange: Boolean = false,
     ): PeriodReport {
         val windowStart = min(fromMs, toMs)
         val nowMs = max(fromMs, toMs)
@@ -752,6 +767,7 @@ object BatteryAnalytics {
             health = health,
             buckets = buckets,
             hasUncalibratedPower = hasUncalibrated,
+            isCustomRange = isCustomRange,
         )
     }
 

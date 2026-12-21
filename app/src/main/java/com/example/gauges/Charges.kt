@@ -471,11 +471,26 @@ object Reports {
         db(c).rawQuery("SELECT COUNT(*) FROM r WHERE sent = 0", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
     } catch (e: Exception) { 0 }
 
+    internal fun reportCsvFileName(
+        devSourceName: String,
+        report: PeriodReport,
+        stamp: String,
+        timeZone: java.util.TimeZone = java.util.TimeZone.getDefault(),
+    ): String {
+        val dev = devSourceName.replace(Regex("[^\\p{L}\\p{N}_-]"), "_")
+        return "report_${report.periodCode(timeZone)}_${dev}_$stamp.csv"
+    }
+
+    internal fun reportCsvHeader(
+        devDisplayName: String,
+        report: PeriodReport,
+        timeZone: java.util.TimeZone = java.util.TimeZone.getDefault(),
+    ): String = "# Батареи ${BuildConfig.VERSION_NAME} · $devDisplayName · период: ${report.periodLabel(timeZone)}"
+
     /** Экспорт сводного отчёта аналитики в CSV («Загрузки/Батареи»). */
     fun exportReportCsv(c: Context, report: PeriodReport): String = try {
         val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
-        val dev = Cfg.sourceName(c).replace(Regex("[^\\p{L}\\p{N}_-]"), "_")
-        val name = "report_${report.period.name.lowercase(Locale.US)}_${dev}_$stamp.csv"
+        val name = reportCsvFileName(Cfg.sourceName(c), report, stamp)
         val values = ContentValues().apply {
             put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
             put(android.provider.MediaStore.Downloads.MIME_TYPE, "text/csv")
@@ -484,7 +499,7 @@ object Reports {
         val uri = c.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: error("нет доступа к «Загрузкам»")
         c.contentResolver.openOutputStream(uri)!!.bufferedWriter().use { w ->
-            w.write("# Батареи ${BuildConfig.VERSION_NAME} · ${Cfg.name(c)} · период: ${report.period.label}\n")
+            w.write("${reportCsvHeader(Cfg.name(c), report)}\n")
             w.write("metric,value,origin\n")
             w.write("days_with_data,${report.daysWithData},${DataOrigin.MEASURED.label}\n")
             w.write("samples,${report.sampleCount},${DataOrigin.MEASURED.label}\n")

@@ -95,14 +95,20 @@ object Sheet {
             v("hold"), v("care"), v("cal"), v("capEst"), r.optInt("cyc", -1).let { if (it < 0) "нет данных" else it }, v("ver")))
     }
 
-    /** Значения строки сводного отчёта для листа «Сводка» (день / неделя / месяц). */
-    internal fun summaryValues(dev: String, owner: String, report: PeriodReport, nowMs: Long = System.currentTimeMillis()): List<Any> {
+    /** Значения строки сводного отчёта для листа «Сводка» (день / неделя / месяц / произвольный период). */
+    internal fun summaryValues(
+        dev: String,
+        owner: String,
+        report: PeriodReport,
+        nowMs: Long = System.currentTimeMillis(),
+        timeZone: java.util.TimeZone = java.util.TimeZone.getDefault(),
+    ): List<Any> {
         fun opt(v: Any?): Any = v ?: ""
         return listOf(
             dt.format(Date(nowMs)),
             literalLabel(dev),
             literalLabel(owner),
-            report.period.label,
+            report.periodLabel(timeZone),
             report.daysWithData,
             report.chargeCount,
             report.totalChargedMah,
@@ -133,7 +139,7 @@ object Sheet {
         AnalyticsSync.publishSummary(c, report)
         Cfg.p(c).edit().putLong("analyticsLastSync", System.currentTimeMillis()).apply()
         val fb = if (Cloud.active()) "Firebase ✓" else "Firebase: войдите через Google"
-        return "Сводка (${report.period.label}) · $fb · лист «Зарядки» без изменений (дашборд «Сводка_и_прогноз» не перезаписывается)"
+        return "Сводка (${report.periodLabel()}) · $fb · лист «Зарядки» без изменений (дашборд «Сводка_и_прогноз» не перезаписывается)"
     }
 
     private fun append(tok: String, rows: List<JSONArray>): Pair<Int, String> =

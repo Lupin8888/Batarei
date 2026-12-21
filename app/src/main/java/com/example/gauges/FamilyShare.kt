@@ -210,6 +210,59 @@ object FamilyShare {
         put("ownerUid", snap.ownerUid)
     }
 
+    /** Сравнение showcase-снимков без учёта времени ts, чтобы не дублировать записи в `/family/live`. */
+    fun sameShowcaseContent(a: Snapshot, b: Snapshot): Boolean =
+        a.ownerUid == b.ownerUid &&
+            a.deviceKey == b.deviceKey &&
+            a.name == b.name &&
+            a.kind == b.kind &&
+            a.pct == b.pct &&
+            a.temp == b.temp &&
+            a.charging == b.charging &&
+            a.form == b.form &&
+            a.owner == b.owner &&
+            a.badge == b.badge &&
+            a.badgeColor == b.badgeColor
+
+    /**
+     * Выбирает только новые или изменившиеся свои устройства для публикации в `/family/live`,
+     * обновляя кэш [published]. Исключает как повторные пустые записи, так и пропуск устройств,
+     * догрузившихся из `/s/{uid}/devices` после подтверждения membership.
+     */
+    fun diffShowcaseToPublish(
+        ownerUid: String,
+        candidates: List<Gauge>,
+        published: MutableMap<String, Snapshot>,
+        force: Boolean = false,
+    ): List<Gauge> {
+        if (ownerUid.isBlank()) return emptyList()
+        val out = mutableListOf<Gauge>()
+        for (g in candidates) {
+            val snap = snapshotFromGauge(ownerUid, g) ?: continue
+            val prev = published[snap.deviceKey]
+            if (force || prev == null || !sameShowcaseContent(prev, snap)) {
+                published[snap.deviceKey] = snap
+                out += g
+            }
+        }
+        return out
+    }
+
+    /**
+     * Откатывает запись в кэше при сбое отправки в `/family/live`, чтобы следующий проход
+     * повторил публикацию. Более свежий снимок того же устройства не затирается.
+     */
+    fun invalidateShowcaseKey(
+        published: MutableMap<String, Snapshot>,
+        deviceKey: String,
+        failed: Snapshot,
+    ): Boolean {
+        val current = published[deviceKey] ?: return false
+        if (!sameShowcaseContent(current, failed)) return false
+        published.remove(deviceKey)
+        return true
+    }
+
     @Suppress("UNCHECKED_CAST")
     fun membersFromMap(raw: Map<String, *>?): Set<String> {
         if (raw.isNullOrEmpty()) return emptySet()

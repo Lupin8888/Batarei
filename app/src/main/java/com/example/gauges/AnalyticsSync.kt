@@ -153,40 +153,56 @@ object AnalyticsSync {
         }
     }
 
+    internal fun summaryNodePath(
+        report: PeriodReport,
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ): Pair<String, String> = if (report.isCustomRange) {
+        "customSummaries" to report.periodCode(timeZone)
+    } else {
+        "summaries" to report.period.name.lowercase(Locale.US)
+    }
+
+    internal fun buildSummaryPayload(
+        report: PeriodReport,
+        timeZone: TimeZone = TimeZone.getDefault(),
+    ): Map<String, Any?> = mapOf(
+        "schemaVer" to SCHEMA,
+        "period" to if (report.isCustomRange) "CUSTOM" else report.period.name,
+        "periodLabel" to report.periodLabel(timeZone),
+        "isCustomRange" to report.isCustomRange,
+        "windowStart" to report.windowStartTs,
+        "windowEnd" to report.windowEndTs,
+        "daysWithData" to report.daysWithData,
+        "sampleCount" to report.sampleCount,
+        "chargeCount" to report.chargeCount,
+        "totalChargedMah" to report.totalChargedMah,
+        "equivalentCycles" to report.equivalentCycles,
+        "avgPowerW" to report.avgPowerW,
+        "peakPowerW" to report.peakPowerW,
+        "avgNightDrainPctPerHour" to report.avgNightDrainPctPerHour,
+        "deepSleepRatio" to report.deepSleepRatio,
+        "minTempC" to report.minTempC,
+        "maxTempC" to report.maxTempC,
+        "avgCareScore" to report.avgCareScore,
+        "estimatedCapacityMah" to report.health.estimatedCapacityMah,
+        "sohPct" to report.health.sohPct,
+        "hwCycles" to report.health.measuredHardwareCycles,
+        "confidence" to report.health.confidence.label,
+        "hasUncalibratedPower" to report.hasUncalibratedPower,
+        "appVer" to BuildConfig.VERSION_NAME,
+        "updatedAt" to ServerValue.TIMESTAMP,
+    )
+
     fun publishSummary(c: Context, report: PeriodReport) {
         if (!Cloud.active()) return
         val key = localDeviceKey(c)
-        val payload = mapOf(
-            "schemaVer" to SCHEMA,
-            "period" to report.period.name,
-            "windowStart" to report.windowStartTs,
-            "windowEnd" to report.windowEndTs,
-            "daysWithData" to report.daysWithData,
-            "sampleCount" to report.sampleCount,
-            "chargeCount" to report.chargeCount,
-            "totalChargedMah" to report.totalChargedMah,
-            "equivalentCycles" to report.equivalentCycles,
-            "avgPowerW" to report.avgPowerW,
-            "peakPowerW" to report.peakPowerW,
-            "avgNightDrainPctPerHour" to report.avgNightDrainPctPerHour,
-            "deepSleepRatio" to report.deepSleepRatio,
-            "minTempC" to report.minTempC,
-            "maxTempC" to report.maxTempC,
-            "avgCareScore" to report.avgCareScore,
-            "estimatedCapacityMah" to report.health.estimatedCapacityMah,
-            "sohPct" to report.health.sohPct,
-            "hwCycles" to report.health.measuredHardwareCycles,
-            "confidence" to report.health.confidence.label,
-            "hasUncalibratedPower" to report.hasUncalibratedPower,
-            "appVer" to BuildConfig.VERSION_NAME,
-            "updatedAt" to ServerValue.TIMESTAMP,
-        )
+        val (bucketNode, summaryKey) = summaryNodePath(report)
+        val payload = buildSummaryPayload(report)
         io.execute {
             try {
-                Cloud.root()?.child(PATH)?.child("devices")?.child(key)
-                    ?.child("summaries")?.child(report.period.name.lowercase())?.setValue(payload)
-                Cloud.root()?.child(PATH)?.child("devices")?.child(key)
-                    ?.child("meta")?.child("lastSyncAt")?.setValue(ServerValue.TIMESTAMP)
+                val devRef = Cloud.root()?.child(PATH)?.child("devices")?.child(key)
+                devRef?.child(bucketNode)?.child(summaryKey)?.setValue(payload)
+                devRef?.child("meta")?.child("lastSyncAt")?.setValue(ServerValue.TIMESTAMP)
             } catch (_: Exception) { }
         }
     }

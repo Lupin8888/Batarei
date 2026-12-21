@@ -142,4 +142,54 @@ class FamilyHistoryAnalyticsTest {
         assertEquals(21, Sheet.summaryValues("S23U", "Катя", emptyReport, ts(2026, 12, 15, 0, 0)).size)
         assertTrue(Sheet.literalLabel("=CMD").startsWith("'"))
     }
+
+    @Test
+    fun customRangeSummaryIsIsolatedFromStandardSummariesAndLabeledByDates() {
+        val from = ts(2026, 12, 10, 0, 0)
+        val to = ts(2026, 12, 18, 23, 59)
+        val customReport = BatteryAnalytics.buildReportForRange(
+            fromMs = from,
+            toMs = to,
+            period = ReportPeriod.WEEK,
+            allSamples = emptyList(),
+            allCharges = emptyList(),
+            timeZone = utc,
+            isCustomRange = true,
+        )
+        val standardReport = BatteryAnalytics.buildReport(
+            period = ReportPeriod.WEEK,
+            nowMs = to,
+            allSamples = emptyList(),
+            allCharges = emptyList(),
+            timeZone = utc,
+        )
+
+        // Firebase isolation: custom range writes to customSummaries/custom_..., never summaries/week
+        assertEquals("customSummaries" to "custom_2026-12-10_2026-12-18", AnalyticsSync.summaryNodePath(customReport, utc))
+        assertEquals("summaries" to "week", AnalyticsSync.summaryNodePath(standardReport, utc))
+
+        val customPayload = AnalyticsSync.buildSummaryPayload(customReport, utc)
+        assertEquals("CUSTOM", customPayload["period"])
+        assertEquals("10.12.26–18.12.26", customPayload["periodLabel"])
+        assertEquals(true, customPayload["isCustomRange"])
+
+        val standardPayload = AnalyticsSync.buildSummaryPayload(standardReport, utc)
+        assertEquals("WEEK", standardPayload["period"])
+        assertEquals("Неделя", standardPayload["periodLabel"])
+        assertEquals(false, standardPayload["isCustomRange"])
+
+        // UI / CSV / Sheet labels use actual date range for custom reports
+        assertEquals("10.12.26–18.12.26", customReport.periodLabel(utc))
+        assertEquals("report_custom_2026-12-10_2026-12-18_ZF8_2026-12-21_14-00.csv",
+            Reports.reportCsvFileName("ZF8", customReport, "2026-12-21_14-00", utc))
+        assertTrue(Reports.reportCsvHeader("ZF8", customReport, utc).contains("период: 10.12.26–18.12.26"))
+        assertEquals("10.12.26–18.12.26", Sheet.summaryValues("ZF8", "Ник", customReport, to, utc)[3])
+
+        // Standard report keeps exact DAY/WEEK/MONTH labels and filenames
+        assertEquals("Неделя", standardReport.periodLabel(utc))
+        assertEquals("report_week_ZF8_2026-12-21_14-00.csv",
+            Reports.reportCsvFileName("ZF8", standardReport, "2026-12-21_14-00", utc))
+        assertTrue(Reports.reportCsvHeader("ZF8", standardReport, utc).contains("период: Неделя"))
+        assertEquals("Неделя", Sheet.summaryValues("ZF8", "Ник", standardReport, to, utc)[3])
+    }
 }

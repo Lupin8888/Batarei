@@ -367,4 +367,42 @@ class FamilyAccessMergeTest {
         assertTrue(tablets.any { FamilyShare.isForeignFamilyRow(it) && it.owner == "катя" })
         assertFalse(tablets.any { it.stableName == "SM-T975" })
     }
+
+    @Test
+    fun diffShowcaseToPublishPublishesDelayedDevicesAndSkipsDuplicates() {
+        val published = mutableMapOf<String, FamilyShare.Snapshot>()
+        val phone = Gauge("ZF8", Kind.PHONE, 80, 29.0, false, ts = 1_000L, form = Form.FOLD, owner = "ник", badge = "Н", badgeColor = -13137187)
+        val car = Gauge("Geely · заряд", Kind.CAR, 65, ts = 1_000L)
+
+        // 1. Membership confirmed before /s/{uid}/devices finished loading: only phone is available
+        val first = FamilyShare.diffShowcaseToPublish("uidA", listOf(phone, car), published)
+        assertEquals(listOf("ZF8"), first.map { it.stableName })
+
+        // 2. Repeated peers callback with same phone (even with newer ts): 0 redundant writes
+        val repeat = FamilyShare.diffShowcaseToPublish("uidA", listOf(phone.copy(ts = 2_000L)), published)
+        assertTrue(repeat.isEmpty())
+
+        // 3. Delayed load of watch and tablet from /s/{uid}/devices: only new devices are published
+        val watch = Gauge("SGW6Nik", Kind.WATCH, 71, 31.0, false, ts = 2_500L, owner = "ник", badge = "Н", badgeColor = -13137187)
+        val tablet = Gauge("Планшет Ник", Kind.PHONE, 63, 27.0, false, ts = 2_500L, form = Form.TAB, owner = "ник", badge = "Н", badgeColor = -13137187)
+        val delayed = FamilyShare.diffShowcaseToPublish("uidA", listOf(phone.copy(ts = 3_000L), watch, tablet), published)
+        assertEquals(listOf("SGW6Nik", "Планшет Ник"), delayed.map { it.stableName })
+
+        // 4. Owner badge color update triggers republish for affected devices
+        val recolored = listOf(phone, watch, tablet).map { it.copy(badgeColor = -2862210, ts = 4_000L) }
+        val updated = FamilyShare.diffShowcaseToPublish("uidA", recolored, published)
+        assertEquals(3, updated.size)
+
+        // 5. Write failure rolls back cache entry so next sync retries, without clobbering newer state
+        val failedPhone = published["ZF8"]!!
+        assertTrue(FamilyShare.invalidateShowcaseKey(published, "ZF8", failedPhone))
+        val retried = FamilyShare.diffShowcaseToPublish("uidA", recolored, published)
+        assertEquals(listOf("ZF8"), retried.map { it.stableName })
+
+        // Newer phone state (pct=79) must NOT be invalidated by an older failed snapshot (pct=80)
+        val newerPhone = phone.copy(pct = 79, badgeColor = -2862210, ts = 5_000L)
+        FamilyShare.diffShowcaseToPublish("uidA", listOf(newerPhone), published)
+        assertFalse(FamilyShare.invalidateShowcaseKey(published, "ZF8", failedPhone))
+        assertTrue(FamilyShare.diffShowcaseToPublish("uidA", listOf(newerPhone), published).isEmpty())
+    }
 }

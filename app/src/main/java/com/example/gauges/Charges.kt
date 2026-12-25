@@ -122,9 +122,10 @@ object Charges {
     data class Cal(val unit: Int, val sign: Int, val ks: List<Double>, val bad: Int, val fp: String) {
         val k get() = if (ks.isEmpty()) 1.0 else ks.sorted()[ks.size / 2]
         val known get() = ks.isNotEmpty()
-        fun text(): String = if (!known) "ток: ещё не откалиброван (нужна зарядка ≥ 30 мАч)" else
-            "ток: ${if (unit == 1000) "мкА" else "мА"}, ${if (sign > 0) "«+» = заряд" else "«−» = заряд"}, поправка ×${"%.2f".format(k)} " +
-                "(${ks.size} зар.)" + if (bad >= 3) " · калибровка сбилась" else ""
+        fun text(ccScaled: Boolean = false): String = if (!known) "ток: ещё не откалиброван (нужна зарядка ≥ 30 мАч)" else
+            "ток: ${if (unit == 1000) "мкА" else "мА"}, ${if (sign > 0) "«+» = заряд" else "«−» = заряд"}, " +
+                (if (ccScaled) "счётчик ×${"%.2f".format(k)}" else "поправка ÷${"%.2f".format(k)}") +
+                " (${ks.size} зар.)" + if (bad >= 3) " · калибровка сбилась" else ""
         fun toJson() = JSONObject().put("unit", unit).put("sign", sign).put("ks", JSONArray(ks)).put("bad", bad).put("fp", fp)
     }
 
@@ -137,8 +138,12 @@ object Charges {
     /** Единицы до первой калибровки — по порядку величины: больше 20 000 похоже на мкА. */
     private fun unitGuess(raw: Int, c: Cal) = if (c.unit != 0) c.unit else if (abs(raw) > 20_000) 1000 else 1
 
+    fun isCcScaled(c: Context, cal: Cal = cal(c)): Boolean =
+        DevicePassport.isScaledChargeCounter(cal.known, cal.k, DevicePassport.ensureDesignCapacity(c))
+
     /** Сырой ток → амперы с учётом единиц, знака и поправки устройства. */
-    fun amps(raw: Int, c: Cal) = raw.toDouble() * c.sign / unitGuess(raw, c) / (if (c.known) c.k else 1.0) / 1000.0
+    fun amps(raw: Int, c: Cal, ccScaled: Boolean = false) =
+        raw.toDouble() * c.sign / unitGuess(raw, c) / (if (c.known && !ccScaled) c.k else 1.0) / 1000.0
 
     /**
      * ∫ток / Δcc после зарядки: единицы (×1 мА или ×1000 мкА) — по порядку величины, знак — по знаку отношения,
@@ -224,6 +229,7 @@ object Charges {
             c, s.d("integ"), dcc, share, holdRatio, pct1 - pct0, durMin,
         )
         val cal = cal(c)
+        val ccScaled = isCcScaled(c, cal)
         val effectiveSign = when {
             cal.known -> cal.sign
             s.d("integ") < 0.0 -> -1
@@ -239,30 +245,36 @@ object Charges {
         val peakMv = if (selectedPeak.first != 0) selectedPeak.second else s.i("peakMv")
         val maxAbsCur = max(s.i("maxAbsCur"), abs(peakRaw))
         val unit = ChargeMath.inferUnit(cal.unit, maxAbsCur)
-        val kFactor = if (cal.known) cal.k else 1.0
+        val kFactor = if (cal.known && !ccScaled) cal.k else 1.0
+        val dccEffective = if (!dcc.isNaN() && ccScaled) dcc * cal.k else dcc
         val peakA = if (peakRaw != 0) peakRaw.toDouble() * effectiveSign / unit / kFactor / 1000.0 else 0.0
         val peakW = peakMv.takeIf { it > 0 }?.let { peakA * it / 1000.0 } ?: 0.0
         val avgW = if (integMs > 0) s.d("pInteg") * effectiveSign / unit / kFactor / 1e6 / (integMs / 3_600_000.0) else 0.0
         val tmin = s.i("tmin", 9999).takeIf { it != 9999 }?.div(10.0); val tmax = s.i("tmax", -9999).takeIf { it != -9999 }?.div(10.0)
         val holdMin = s.l("holdMs") / 60_000.0
-        val cap = if (cc1 != Int.MIN_VALUE && pct1 > 0) cc1 / 10.0 / pct1 else 0.0   // оценка полной ёмкости, мАч
+        val cap = if (cc1 != Int.MIN_VALUE && pct1 > 0) cc1 / 10.0 / pct1 * (if (ccScaled) cal.k else 1.0) else 0.0   // оценка полной ёмкости, мАч
         val score = care(s, pct0, cap, peakA, durMin)
         val speed = ChargeMath.chargeSpeedPctPerHour(pct0, pct1, durMin)
-        val capEst = ChargeMath.estimateCapacityMah(dcc, pct0, pct1)
+        val capEst = ChargeMath.estimateCapacityMah(dccEffective, pct0, pct1)
         val devName = Cfg.sourceName(c)
         val deviceId = DeviceIdentity.stableId(c)
+        val displayCalNote = when {
+            calNote.isEmpty() -> cal.text(ccScaled).removePrefix("ток: ")
+            ccScaled -> calNote.replace("×", "cc ×")
+            else -> calNote.replace("×", "÷")
+        }
         val rep = JSONObject()
             .put("sid", "${deviceId}_${s.start}")
             .put("deviceId", deviceId)
             .put("dev", devName).put("owner", Cfg.ownerName(c)).put("start", s.start).put("end", end)
             .put("min", durMin.roundToInt()).put("pct0", pct0).put("pct1", pct1).put("pctMax", s.i("pctMax", pct1))
-            .put("mah", if (dcc.isNaN()) JSONObject.NULL else dcc.roundToInt())
+            .put("mah", if (dccEffective.isNaN()) JSONObject.NULL else dccEffective.roundToInt())
             .put("type", plugText(s.i("plug")) + if (s.l("plugMix") != 0L) " (смена)" else "")
             .put("avgW", ChargeMath.round1(avgW)).put("peakW", ChargeMath.round1(peakW)).put("peakA", ChargeMath.round1(peakA))
             .put("speed", speed ?: JSONObject.NULL)
             .put("tmin", tmin ?: JSONObject.NULL).put("tmax", tmax ?: JSONObject.NULL)
             .put("hold", if (s.i("holdPct", -1) >= 0) "${s.i("holdPct")}% · ${holdMin.roundToInt()} мин" else "")
-            .put("care", score).put("cal", calNote.ifEmpty { cal.text().removePrefix("ток: ") })
+            .put("care", score).put("cal", displayCalNote)
             .put("calKnown", cal.known)
             .put("capEst", capEst ?: JSONObject.NULL)
             .put("cyc", s.i("cyc", -1).let { if (it <= 0) -1 else it }).put("ver", BuildConfig.VERSION_NAME)
@@ -279,7 +291,7 @@ object Charges {
                 hasCurrent = snap.cur != null, hasCc = snap.cc != null,
                 hasEnergy = false, hasTemp = snap.t != null, hasMv = snap.mv != null, hasCyc = (snap.cyc ?: -1) > 0,
             ),
-            cal(c).text(),
+            cal.text(ccScaled),
         )
         val since = System.currentTimeMillis() - 40L * 86_400_000L
         val samples = Reports.samplesSince(c, since)

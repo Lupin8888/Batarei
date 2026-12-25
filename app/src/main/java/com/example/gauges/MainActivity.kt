@@ -202,6 +202,7 @@ class MainActivity : ComponentActivity() {
                                     DeviceIdentity.rememberAlias(this@MainActivity, oldKey)
                                     Cloud.clearDevice(oldKey)
                                 }
+                                Cloud.putPhoneDiag(this@MainActivity)
                             }
                             configured = true
                             stopService(Intent(this@MainActivity, LiveService::class.java))
@@ -293,7 +294,8 @@ class MainActivity : ComponentActivity() {
                                     Reports.last(this@MainActivity, 3) to Reports.pending(this@MainActivity)
                                 }
                                 reps = latestReps; queue = pendingCount
-                                calText = Charges.cal(this@MainActivity).text(); sheetSt = Sheet.status(this@MainActivity)
+                                val cal = Charges.cal(this@MainActivity)
+                                calText = cal.text(Charges.isCcScaled(this@MainActivity, cal)); sheetSt = Sheet.status(this@MainActivity)
                                 kotlinx.coroutines.delay(3_000)
                             }
                         }

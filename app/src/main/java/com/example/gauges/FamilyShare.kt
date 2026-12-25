@@ -171,6 +171,15 @@ object FamilyShare {
         return if (drop.isEmpty()) rows else rows.filterNot { it in drop }
     }
 
+    data class PhoneDiagEntry(
+        val key: String,
+        val model: String = "",
+        val code: Int = 0,
+        val deviceId: String = "",
+        val ts: Long = 0L,
+        val name: String = "",
+    )
+
     /**
      * Старые ключи текущего устройства, оставшиеся после первичной настройки или переименования
      * (когда до сохранения имени в базу уже успел уйти Build.MODEL или прежний alias).
@@ -186,44 +195,122 @@ object FamilyShare {
         return candidates.filter { it != currentKey }.toSet()
     }
 
-    
-    fun snapshotFromGauge(ownerUid: String, g: Gauge): Snapshot? {
-        if (!isShowcaseKind(g.kind)) return null
-        // В live пишем реальный deviceKey, не foreign prefix
-        val key = when {
-            isForeignFamilyRow(g) -> return null
-            g.stableName.isNotBlank() -> g.stableName
-            else -> return null
+    /**
+     * Выявляет старые ключи того же физического телефона при переустановке / смене подписи / переименовании:
+     * 1) совпадение стабильного `deviceId` в `/s/{uid}/diag/phones`;
+     * 2) локальные aliases и `Build.MODEL`, если в диагностике они не принадлежат другому `deviceId`;
+     * 3) единственная устаревшая запись (`0 < code < currentCode`) той же модели без `deviceId`
+     *    (миграция с версий до 0.59, например `v0.49` `ГОВ` → `v0.59` `ОВ`).
+     * Второй реальный телефон на том же аккаунте (другая модель, другой `deviceId`, актуальный `code`,
+     * либо неоднозначность из 2+ legacy-записей той же модели) не затрагивается.
+     */
+    fun retiredSelfKeysFromDiag(
+        currentSourceName: String,
+        currentModel: String,
+        currentCode: Int,
+        currentDeviceId: String,
+        aliases: Set<String>,
+        diagPhones: List<PhoneDiagEntry>,
+    ): Set<String> {
+        val currentKey = fbKey(currentSourceName.trim())
+        if (currentKey.isBlank()) return emptySet()
+        val myId = currentDeviceId.trim()
+        val myModel = currentModel.trim()
+        val diagByKey = diagPhones
+            .mapNotNull { entry ->
+                val k = fbKey(entry.key.trim())
+                if (k.isBlank()) null else k to entry
+            }
+            .toMap()
+
+        fun ownedByAnotherDevice(k: String): Boolean {
+            val d = diagByKey[k] ?: return false
+            val otherId = d.deviceId.trim()
+            return myId.isNotEmpty() && otherId.isNotEmpty() && otherId != myId
         }
+
+        val out = linkedSetOf<String>()
+        for (rawAlias in aliases) {
+            val k = fbKey(rawAlias.trim())
+            if (k.isNotBlank() && k != currentKey && !ownedByAnotherDevice(k)) out += k
+        }
+        val modelKey = fbKey(myModel)
+        if (modelKey.isNotBlank() && modelKey != currentKey && !ownedByAnotherDevice(modelKey)) {
+            out += modelKey
+        }
+        if (myId.isNotEmpty()) {
+            for ((k, entry) in diagByKey) {
+                if (k != currentKey && entry.deviceId.trim() == myId) out += k
+            }
+        }
+        if (myModel.isNotEmpty() && currentCode > 1) {
+            val legacySameModel = diagByKey.entries.filter { (k, entry) ->
+                k != currentKey &&
+                    entry.model.trim().equals(myModel, ignoreCase = true) &&
+                    entry.code in 1 until currentCode &&
+                    entry.deviceId.trim().isEmpty()
+            }
+            if (legacySameModel.size == 1) {
+                out += legacySameModel.single().key
+            }
+        }
+        return out
+    }
+
+    /**
+     * Отбирает для публикации в `/family/live` только свой локальный телефон
+     * и подключённые к нему периферийные устройства (свои часы и локальный BT).
+     * Другие телефоны того же аккаунта из `/s/{uid}/devices` и чужие строки `f/...` не перепубликуются.
+     */
+    fun localShowcaseCandidates(
+        localPhone: Gauge?,
+        localWatch: Gauge?,
+        localBt: Collection<Gauge>,
+    ): List<Gauge> = buildList {
+        localPhone?.takeIf { it.kind == Kind.PHONE && !isForeignFamilyRow(it) }?.let(::add)
+        localWatch?.takeIf { it.kind == Kind.WATCH && !isForeignFamilyRow(it) }?.let(::add)
+        localBt.filter { it.kind == Kind.BT && !isForeignFamilyRow(it) }.forEach(::add)
+    }
+
+    fun snapshotFromGauge(ownerUid: String, g: Gauge): Snapshot? {
+        val uid = ownerUid.trim()
+        if (uid.isEmpty() || !isShowcaseKind(g.kind) || isForeignFamilyRow(g)) return null
+        // В live пишем санитайзнутый deviceKey, совпадающий с сегментом пути в database.rules.json
+        val key = fbKey(g.stableName.trim())
+        if (key.isBlank()) return null
+        val safeName = g.name.trim().ifBlank { key }.take(64)
         return Snapshot(
-            ownerUid = ownerUid,
+            ownerUid = uid,
             deviceKey = key,
-            name = g.name,
+            name = safeName,
             kind = g.kind,
-            pct = g.pct,
-            temp = g.temp,
+            pct = g.pct.coerceIn(0, 100),
+            temp = g.temp?.takeIf { it.isFinite() },
             charging = g.charging,
-            ts = g.ts,
+            ts = g.ts.coerceAtLeast(0L),
             form = g.form,
             owner = g.owner,
-            badge = g.badge,
+            badge = g.badge.trim().take(4),
             badgeColor = g.badgeColor,
         )
     }
 
     fun toFirebaseMap(snap: Snapshot): Map<String, Any?> = buildMap {
-        put("name", snap.name)
+        val safeKey = fbKey(snap.deviceKey.trim())
+        val safeName = snap.name.trim().ifBlank { safeKey }.take(64)
+        put("name", safeName)
         put("kind", snap.kind)
-        put("pct", snap.pct)
-        snap.temp?.let { put("temp", it) }
+        put("pct", snap.pct.coerceIn(0, 100))
+        snap.temp?.takeIf { it.isFinite() }?.let { put("temp", it) }
         put("charging", snap.charging)
-        put("ts", snap.ts)
+        put("ts", snap.ts.coerceAtLeast(0L))
         if (snap.form.isNotEmpty()) put("form", snap.form)
         if (snap.owner.isNotEmpty()) put("owner", snap.owner)
-        if (snap.badge.isNotEmpty()) put("badge", snap.badge.take(4))
+        val safeBadge = snap.badge.trim().take(4)
+        if (safeBadge.isNotEmpty()) put("badge", safeBadge)
         if (snap.badgeColor != 0) put("badgeColor", snap.badgeColor)
-        put("deviceKey", snap.deviceKey)
-        put("ownerUid", snap.ownerUid)
+        put("deviceKey", safeKey)
+        put("ownerUid", snap.ownerUid.trim())
     }
 
     /** Сравнение showcase-снимков без учёта времени ts, чтобы не дублировать записи в `/family/live`. */

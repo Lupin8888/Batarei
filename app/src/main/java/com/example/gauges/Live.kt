@@ -179,10 +179,10 @@ object Cloud {
         val id = uid()
         if (id == null) { onFailure?.invoke(); return }
         val snap = FamilyShare.snapshotFromGauge(id, g) ?: return
-        val ref = familyLive()?.child(id)?.child(key(snap.deviceKey))
+        val ref = familyLive()?.child(id)?.child(snap.deviceKey)
         if (ref == null) { onFailure?.invoke(); return }
         val payload = FamilyShare.toFirebaseMap(snap).toMutableMap()
-        payload["ts"] = ServerValue.TIMESTAMP
+        if (snap.ts <= 0L) payload["ts"] = ServerValue.TIMESTAMP
         try {
             ref.setValue(payload).addOnFailureListener { onFailure?.invoke() }
         } catch (_: Exception) {
@@ -190,17 +190,58 @@ object Cloud {
         }
     }
 
-    fun clearFamilyLive(deviceKey: String) {
-        val id = uid() ?: return
-        if (deviceKey.isBlank()) return
-        runCatching { familyLive()?.child(id)?.child(key(deviceKey))?.removeValue() }
+    fun clearFamilyLive(deviceKey: String, onComplete: ((Boolean) -> Unit)? = null) {
+        val id = uid()
+        val k = key(deviceKey.trim())
+        if (id == null || k.isBlank()) {
+            onComplete?.invoke(false)
+            return
+        }
+        val ref = familyLive()?.child(id)?.child(k)
+        if (ref == null) {
+            onComplete?.invoke(false)
+            return
+        }
+        try {
+            ref.removeValue()
+                .addOnSuccessListener { onComplete?.invoke(true) }
+                .addOnFailureListener { onComplete?.invoke(false) }
+        } catch (_: Exception) {
+            onComplete?.invoke(false)
+        }
     }
 
-    fun clearDevice(deviceKey: String) {
-        if (deviceKey.isBlank()) return
-        val k = key(deviceKey)
-        targets().forEach { runCatching { it.child("devices").child(k).removeValue() } }
-        clearFamilyLive(deviceKey)
+    fun clearDevice(
+        deviceKey: String,
+        clearFamily: Boolean = familyMemberConfirmed,
+        onComplete: ((Boolean) -> Unit)? = null,
+    ) {
+        val k = key(deviceKey.trim())
+        if (k.isBlank()) {
+            onComplete?.invoke(false)
+            return
+        }
+        val tasks = mutableListOf<com.google.android.gms.tasks.Task<Void>>()
+        targets().forEach { root ->
+            runCatching { tasks += root.child("devices").child(k).removeValue() }
+            runCatching { tasks += root.child("diag").child("phones").child(k).removeValue() }
+        }
+        if (clearFamily) {
+            val id = uid()
+            val ref = if (id != null) familyLive()?.child(id)?.child(k) else null
+            if (ref != null) runCatching { tasks += ref.removeValue() }
+        }
+        if (tasks.isEmpty()) {
+            onComplete?.invoke(false)
+            return
+        }
+        try {
+            com.google.android.gms.tasks.Tasks.whenAll(tasks)
+                .addOnSuccessListener { onComplete?.invoke(true) }
+                .addOnFailureListener { onComplete?.invoke(false) }
+        } catch (_: Exception) {
+            onComplete?.invoke(false)
+        }
     }
 
     fun parseMembershipFlag(s: DataSnapshot): Boolean =
@@ -229,7 +270,21 @@ object Cloud {
     /** Диагностика по постоянному ключу телефона. */
     fun putPhoneDiag(c: Context) = diag("phones/" + key(Cfg.sourceName(c)), mapOf("name" to Cfg.name(c), "ver" to BuildConfig.VERSION_NAME,
         "code" to BuildConfig.VERSION_CODE, "seen" to Cfg.p(c).getInt("upCode", 0), "model" to Build.MODEL,
-        "form" to Cfg.form(c), "ts" to ServerValue.TIMESTAMP))
+        "form" to Cfg.form(c), "deviceId" to DeviceIdentity.stableId(c), "ts" to ServerValue.TIMESTAMP))
+
+    fun parsePhoneDiagNode(s: DataSnapshot?): List<FamilyShare.PhoneDiagEntry> =
+        s?.children?.mapNotNull { d ->
+            val k = d.key?.trim().orEmpty()
+            if (k.isEmpty()) return@mapNotNull null
+            FamilyShare.PhoneDiagEntry(
+                key = k,
+                model = d.child("model").getValue(String::class.java).orEmpty(),
+                code = (d.child("code").value as? Number)?.toInt() ?: 0,
+                deviceId = d.child("deviceId").getValue(String::class.java).orEmpty(),
+                ts = (d.child("ts").value as? Number)?.toLong() ?: 0L,
+                name = d.child("name").getValue(String::class.java).orEmpty(),
+            )
+        } ?: emptyList()
 
     /** Владелец этого телефона — в общий справочник (цвет и буква одинаковы на всех устройствах). */
     fun putOwner(c: Context) {
@@ -314,6 +369,7 @@ internal class ReconnectBackoff(
 class LiveService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var me: BattState? = null
+    private var meTs: Long = 0L
     private var sentMe: BattState? = null
     private var plugged: Boolean = false
     private var screenOn: Boolean = true
@@ -336,6 +392,8 @@ class LiveService : Service() {
     private var ownersSnap: DataSnapshot? = null
     private var renamedSnap: DataSnapshot? = null
     private var deviceNamesSnap: DataSnapshot? = null
+    private var diagPhonesSnap: DataSnapshot? = null
+    private var diagPhones: List<FamilyShare.PhoneDiagEntry> = emptyList()
     private var geelySnap: DataSnapshot? = null
     private val appWatchers = mutableListOf<Pair<DatabaseReference, ValueEventListener>>()
     private val userWatchers = mutableListOf<Pair<DatabaseReference, ValueEventListener>>()
@@ -363,6 +421,7 @@ class LiveService : Service() {
             me = st
             plugged = nowPlugged
             val snap = Journal.snapshot(c, "bat", i)
+            meTs = snap.ts
             Journal.onBattery(c, snap)
             Reports.recordSample(c, snap)
             Charges.sample(c, snap)   // отчёт о зарядке и «Критично» (0.41)
@@ -374,7 +433,7 @@ class LiveService : Service() {
                 tempText(prev.temp) != tempText(st.temp)
             if (changed) {
                 sentMe = st
-                val phoneGauge = Gauge(Cfg.sourceName(c), Kind.PHONE, st.pct, st.temp, st.charging, System.currentTimeMillis(),
+                val phoneGauge = Gauge(Cfg.sourceName(c), Kind.PHONE, st.pct, st.temp, st.charging, meTs.takeIf { it > 0L } ?: System.currentTimeMillis(),
                     form = Cfg.form(c), owner = Cfg.ownerKey(c),
                     badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c))
                 if (familyMembership == FamilyShare.Membership.Yes) {
@@ -420,7 +479,7 @@ class LiveService : Service() {
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                     bt.remove(d.address)
-                    publishedFamilyShowcase.remove(d.address)
+                    publishedFamilyShowcase.remove(fbKey(d.address))
                     if (familyMembership == FamilyShare.Membership.Yes) Cloud.clearFamilyLive(d.address)
                 }
             }
@@ -536,6 +595,7 @@ class LiveService : Service() {
             override fun onAvailable(network: Network) {
                 scope.launch {
                     Cloud.goOnline()
+                    Sheet.kick(this@LiveService)
                     if (Cloud.configured) {
                         val uid = Cloud.uid()
                         if (uid != null && (attachedUid != uid || (userWatchers.isEmpty() && attachJob?.isActive != true))) {
@@ -603,6 +663,11 @@ class LiveService : Service() {
         ownersSnap = null
         renamedSnap = null
         deviceNamesSnap = null
+        diagPhonesSnap = null
+        diagPhones = emptyList()
+        cleanedRetiredSpaceKeys.clear()
+        cleanedRetiredFamilyKeys.clear()
+        cleaningRetiredKeys.clear()
         publishedFamilyShowcase.clear()
         if (uid.isNullOrBlank()) {
             Cloud.familyMemberConfirmed = false
@@ -654,6 +719,13 @@ class LiveService : Service() {
             watchUser(myRoot.child(DeviceNames.PATH), onCancel = onSpaceCancel(DeviceNames.PATH)) { s ->
                 deviceNamesSnap = s
                 reconnectBackoff.reset()
+                applySpace()
+            }
+            watchUser(myRoot.child("diag").child("phones"), onCancel = onSpaceCancel("diag/phones")) { s ->
+                diagPhonesSnap = s
+                diagPhones = Cloud.parsePhoneDiagNode(s)
+                reconnectBackoff.reset()
+                purgeRetiredSelfKeys(c)
                 applySpace()
             }
             // Семейная витрина: members — право публиковать свои устройства; viewers — право видеть чужие.
@@ -728,55 +800,84 @@ class LiveService : Service() {
         return DeviceIdentity.aliases(c) + DeviceIdentity.legacyKey(c) + fbKey(Cfg.sourceName(c))
     }
 
-    private val cleanedRetiredKeys = mutableSetOf<String>()
+    private val cleanedRetiredSpaceKeys = mutableSetOf<String>()
+    private val cleanedRetiredFamilyKeys = mutableSetOf<String>()
+    private val cleaningRetiredKeys = mutableSetOf<String>()
 
     private fun retiredKeysForThisDevice(c: Context): Set<String> =
-        FamilyShare.retiredSelfKeys(Cfg.sourceName(c), Build.MODEL, DeviceIdentity.aliases(c))
+        FamilyShare.retiredSelfKeysFromDiag(
+            currentSourceName = Cfg.sourceName(c),
+            currentModel = Build.MODEL,
+            currentCode = BuildConfig.VERSION_CODE,
+            currentDeviceId = DeviceIdentity.stableId(c),
+            aliases = DeviceIdentity.aliases(c),
+            diagPhones = diagPhones,
+        )
+
+    private fun hasLocalPairedWatch(c: Context): Boolean =
+        Cfg.p(c).all.keys.any { it.startsWith("wearSeen_") }
 
     private fun purgeRetiredSelfKeys(c: Context) {
         if (Cloud.uid().isNullOrBlank()) return
         val retired = retiredKeysForThisDevice(c)
+        val famConfirmed = familyMembership == FamilyShare.Membership.Yes
         for (oldKey in retired) {
-            if (cleanedRetiredKeys.add(oldKey)) {
-                publishedFamilyShowcase.remove(oldKey)
-                Cloud.clearDevice(oldKey)
+            val needSpace = oldKey !in cleanedRetiredSpaceKeys
+            val needFamily = famConfirmed && oldKey !in cleanedRetiredFamilyKeys
+            if (!needSpace && !needFamily) continue
+            if (!cleaningRetiredKeys.add(oldKey)) continue
+            publishedFamilyShowcase.remove(oldKey)
+            if (needSpace) {
+                Cloud.clearDevice(oldKey, clearFamily = famConfirmed) { ok ->
+                    scope.launch {
+                        cleaningRetiredKeys.remove(oldKey)
+                        if (ok) {
+                            cleanedRetiredSpaceKeys.add(oldKey)
+                            if (famConfirmed) cleanedRetiredFamilyKeys.add(oldKey)
+                        }
+                    }
+                }
+            } else {
+                Cloud.clearFamilyLive(oldKey) { ok ->
+                    scope.launch {
+                        cleaningRetiredKeys.remove(oldKey)
+                        if (ok) cleanedRetiredFamilyKeys.add(oldKey)
+                    }
+                }
             }
         }
     }
 
-    /** При входе в семью / догрузке устройств / смене цвета — публикует только новые или изменившиеся снимки. */
+    /** При входе в семью / догрузке устройств / смене цвета — публикует только локальный телефон и его периферию. */
     private fun republishOwnFamilyShowcase(c: Context, force: Boolean = false) {
         if (familyMembership != FamilyShare.Membership.Yes) return
         val uid = Cloud.uid().orEmpty()
         if (uid.isBlank()) return
         purgeRetiredSelfKeys(c)
-        val retired = retiredKeysForThisDevice(c)
         val myName = Cfg.sourceName(c)
         val current = me?.let {
             Gauge(
-                myName, Kind.PHONE, it.pct, it.temp, it.charging, System.currentTimeMillis(),
+                myName, Kind.PHONE, it.pct, it.temp, it.charging, meTs.takeIf { t -> t > 0L } ?: System.currentTimeMillis(),
                 form = Cfg.form(c), owner = Cfg.ownerKey(c),
                 badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c),
             )
         }
-        val ownShowcase = buildList {
-            current?.let { add(it) }
-            addAll(remote.filter {
-                FamilyShare.isShowcaseKind(it.kind) && !FamilyShare.isForeignFamilyRow(it) &&
-                    !(current != null && it.kind == Kind.PHONE && it.stableName == myName) &&
-                    !(it.kind == Kind.PHONE && fbKey(it.stableName) in retired)
-            })
-        }
-        val collapsed = FamilyShare.collapseDuplicateTablets(
-            ownShowcase,
-            uid,
-            Cloud.renamedLocal(c),
-            confirmedTabletKeys(c),
+        val myWatchKey = fbKey(Cfg.sourceWatchName(c))
+        val localWatch = if (hasLocalPairedWatch(c)) {
+            remote.firstOrNull {
+                it.kind == Kind.WATCH && !FamilyShare.isForeignFamilyRow(it) && fbKey(it.stableName) == myWatchKey
+            }
+        } else null
+        val ownShowcase = FamilyShare.localShowcaseCandidates(
+            localPhone = current,
+            localWatch = localWatch,
+            localBt = bt.values,
         )
-        val candidates = collapsed.map { enrichOwnBadge(c, it) } + bt.values.map { enrichOwnBadge(c, it) }
+        val candidates = ownShowcase.map { enrichOwnBadge(c, it) }
         FamilyShare.diffShowcaseToPublish(uid, candidates, publishedFamilyShowcase, force = force)
             .forEach { gauge ->
-                val cached = publishedFamilyShowcase[gauge.stableName]
+                val safeKey = fbKey(gauge.stableName.trim())
+                val cached = publishedFamilyShowcase[safeKey]
                 Cloud.putFamilyLive(gauge) {
                     if (cached != null) scope.launch {
                         FamilyShare.invalidateShowcaseKey(publishedFamilyShowcase, cached.deviceKey, cached)
@@ -920,7 +1021,7 @@ class LiveService : Service() {
             val c = this@LiveService
             val myName = Cfg.sourceName(c)
             val rows = mutableListOf<Gauge>()
-            me?.let { rows += Gauge(myName, Kind.PHONE, it.pct, it.temp, it.charging, System.currentTimeMillis(),
+            me?.let { rows += Gauge(myName, Kind.PHONE, it.pct, it.temp, it.charging, meTs.takeIf { t -> t > 0L } ?: System.currentTimeMillis(),
                 form = Cfg.form(c), owner = Cfg.ownerKey(c),
                 badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c)) }
             purgeRetiredSelfKeys(c)
@@ -1052,8 +1153,9 @@ class WatchListenerService : WearableListenerService() {
         }
         events.filter { it.dataItem.uri.path == Paths.WATCH }.forEach { e ->
             val m = DataMapItem.fromDataItem(e.dataItem).dataMap
+            val watchTs = m.getLong("ts").takeIf { it > 0L } ?: System.currentTimeMillis()
             Cloud.put(Gauge(Cfg.sourceWatchName(this), Kind.WATCH, m.getInt("pct"),
-                if (m.containsKey("temp")) m.getDouble("temp") else null, m.getBoolean("charging"), m.getLong("ts"),
+                if (m.containsKey("temp")) m.getDouble("temp") else null, m.getBoolean("charging"), watchTs,
                 owner = Cfg.ownerKey(this), badge = Cfg.ownerBadge(this), badgeColor = Cfg.ownerColor(this)))
             // автообновление часов: версия часов приходит вместе с зарядом (у старых часов её нет → 0)
             val node = e.dataItem.uri.host ?: return@forEach

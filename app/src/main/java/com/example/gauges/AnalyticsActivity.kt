@@ -427,7 +427,11 @@ class AnalyticsActivity : ComponentActivity() {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         } else {
-                            BatteryTimelineChart(samples = samples, cal = cal)
+                            BatteryTimelineChart(
+                                samples = samples,
+                                cal = cal,
+                                ccScaled = DevicePassport.isScaledChargeCounter(cal.known, cal.k, designCap),
+                            )
                         }
                     }
                 }
@@ -519,7 +523,8 @@ class AnalyticsActivity : ComponentActivity() {
                         rep.avgCareScore?.let {
                             MetricLine("Средняя бережность", "${it.roundToInt()} / 100", DataOrigin.CALCULATED)
                         }
-                        Text(cal.text().replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodySmall,
+                        val ccScaled = DevicePassport.isScaledChargeCounter(cal.known, cal.k, designCap)
+                        Text(cal.text(ccScaled).replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -750,7 +755,7 @@ private fun MetricLine(title: String, value: String, origin: DataOrigin) {
  * Касание или ведение пальцем показывает точные показания ближайшего замера.
  */
 @Composable
-private fun BatteryTimelineChart(samples: List<BatterySample>, cal: Charges.Cal) {
+private fun BatteryTimelineChart(samples: List<BatterySample>, cal: Charges.Cal, ccScaled: Boolean = false) {
     var selectedIdx by remember(samples) { mutableStateOf<Int?>(null) }
     val minTs = samples.first().ts
     val maxTs = max(minTs + 1L, samples.last().ts)
@@ -774,7 +779,7 @@ private fun BatteryTimelineChart(samples: List<BatterySample>, cal: Charges.Cal)
 
     val sel = selectedIdx?.let { samples.getOrNull(it) } ?: samples.last()
     val powerText = sel.cur?.let { raw ->
-        val a = Charges.amps(raw, cal)
+        val a = Charges.amps(raw, cal, ccScaled)
         val w = sel.mv?.let { a * it / 1000.0 }
         val tag = if (cal.known) "" else " (оценка)"
         if (w != null) " · ${"%.1f".format(abs(w))} Вт$tag" else ""

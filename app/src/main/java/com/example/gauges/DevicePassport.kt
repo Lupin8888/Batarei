@@ -18,6 +18,7 @@ object DevicePassport {
                 "f946" in m || "f956" in m || "f936" in m -> 4400
             "s23" in m || "sm-s91" in m || "sm-s71" in m -> 5000
             "s24" in m || "sm-s92" in m -> 5000
+            "a566" in m || "sm-a56" in m || "galaxy a56" in m -> 5000
             else -> null
         }
     }

@@ -1,5 +1,6 @@
 package com.example.gauges
 
+import android.accounts.Account
 import android.content.Context
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
@@ -27,8 +28,25 @@ object Sheet {
     private const val STATUS = "sheetStatus"
     val id: String get() = BuildConfig.SHEET_ID
     private val io = Executors.newSingleThreadExecutor()
-    val request: AuthorizationRequest get() = AuthorizationRequest.builder()
-        .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/spreadsheets"))).build()
+
+    fun buildRequest(email: String? = Cloud.email()): AuthorizationRequest =
+        AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope("https://www.googleapis.com/auth/spreadsheets")))
+            .apply {
+                val e = email?.trim().orEmpty()
+                if (e.isNotEmpty()) setAccount(Account(e, "com.google"))
+            }
+            .build()
+
+    val request: AuthorizationRequest get() = buildRequest()
+
+    internal fun formatError(httpCode: Int, rawMessage: String, email: String? = null): String {
+        if (httpCode == 403) {
+            val who = email?.trim()?.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""
+            return "нет доступа к Таблице (403)$who — откройте доступ на редактирование этому аккаунту Google"
+        }
+        return "ошибка $httpCode: $rawMessage"
+    }
 
     fun connected(c: Context) = Cfg.p(c).getBoolean(KEY, false)
     fun status(c: Context) = Cfg.p(c).getString(STATUS, "") ?: ""
@@ -73,7 +91,7 @@ object Sheet {
             Reports.markSent(c, rows.map { it.first })
             rememberSentSids(c, rows.map { it.second.optString("sid") })
             status(c, "отправлено ${rows.size} · " + SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date()))
-        } else status(c, "ошибка ${code.first}: ${code.second}")
+        } else status(c, formatError(code.first, code.second, Cloud.email()))
     }
 
     private fun token(c: Context): String? = try {

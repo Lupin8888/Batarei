@@ -54,12 +54,13 @@ class WidgetSettingsActivity : ComponentActivity() {
                         }
                     }
 
-                    // предпросмотр: тот же рисовальщик, что и у виджета, в его текущем размере
-                    val w = max(1, (wDp * dens).toInt()); val h = max(1, (hDp * dens).toInt())
-                    val g = ArcRenderer.grid(w, h, dens, st.scale, st.rowMode)
+                    // предпросмотр: тот же рисовальщик и лимит Bitmap, что у виджета, в его текущем размере
+                    val rawW = max(1, (wDp * dens).toInt()); val rawH = max(1, (hDp * dens).toInt())
+                    val m = ArcRenderer.cappedRenderMetrics(rawW, rawH, dens)
+                    val g = ArcRenderer.grid(m.widthPx, m.heightPx, m.density, st.scale, st.rowMode)
                     val bmp = remember(st) {
-                        ArcRenderer.render(this@WidgetSettingsActivity, w, h, g,
-                            Slots.resolve(this@WidgetSettingsActivity, id, g.cols * g.rows, data), st)
+                        ArcRenderer.render(this@WidgetSettingsActivity, m.widthPx, m.heightPx, g,
+                            Slots.resolve(this@WidgetSettingsActivity, id, g.cols * g.rows, data), st, m.density)
                     }
 
                     Column(Modifier.padding(20.dp).widthIn(min = 300.dp).verticalScroll(rememberScrollState()),
@@ -80,7 +81,7 @@ class WidgetSettingsActivity : ComponentActivity() {
                             }
                         }
                         // те же настройки и в том же порядке, что в приложении; в режиме «2 ряда» верх ползунка открыт для увеличения кругов
-                        val fit = if (st.rowMode == 2) SizeCfg.MAX else SizeCfg.maxFit(w, h, dens).coerceIn(0.45f, SizeCfg.MAX)
+                        val fit = if (st.rowMode == 2) SizeCfg.MAX else SizeCfg.maxFit(m.widthPx, m.heightPx, m.density).coerceIn(0.45f, SizeCfg.MAX)
                         CircleControls(st, fit,
                             if (st.rowMode == 2) "Принудительно 2 ряда: можно увеличивать размер кругов (при крупном масштабе колонок станет меньше)."
                             else if (fit < SizeCfg.MAX) "Больше ${(fit * 100).roundToInt()} % не помещается по высоте. Растяните виджет вниз — круги станут крупнее." else null,

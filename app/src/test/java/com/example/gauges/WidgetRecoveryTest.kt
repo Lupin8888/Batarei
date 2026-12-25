@@ -40,6 +40,27 @@ class WidgetRecoveryTest {
     }
 
     @Test
+    fun twoRowWidgetOnNarrowFold921NeverOverlapsRows() {
+        val cases = listOf(
+            Triple(900, 330, 3.0f),   // внешний экран Fold 9:21 (~300×110 dp)
+            Triple(720, 240, 3.0f),   // компактный 2-рядный виджет (~240×80 dp)
+            Triple(1080, 420, 3.5f),
+        )
+        val scales = listOf(0.8f, 1.0f, 1.6f, 2.2f, SizeCfg.MAX)
+        for ((rawW, rawH, dens) in cases) {
+            val m = ArcRenderer.cappedRenderMetrics(rawW, rawH, dens)
+            for (scale in scales) {
+                val g = ArcRenderer.grid(m.widthPx, m.heightPx, m.density, scale, rowMode = 2)
+                assertEquals(2, g.rows)
+                assertTrue("circleDia=${g.d} must fit row height ch=${g.ch} (scale=$scale)", g.d <= g.ch * 0.86f + 1e-3f)
+                assertTrue("circleDia=${g.d} must fit col width cw=${g.cw} (scale=$scale)", g.d <= g.cw * 0.82f + 1e-3f)
+                assertTrue("vertical pads must leave room for 2 rows", g.padY * 2f < m.heightPx)
+                assertTrue("horizontal pads must leave room for cols", g.padX * 2f < m.widthPx)
+            }
+        }
+    }
+
+    @Test
     fun widgetUpdateCoalescerDoesNotCancelInFlightAndRunsTrailingPass() = runBlocking {
         val startedFirst = CompletableDeferred<Unit>()
         val releaseFirst = CompletableDeferred<Unit>()

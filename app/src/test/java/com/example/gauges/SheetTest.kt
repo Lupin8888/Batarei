@@ -1,6 +1,7 @@
 package com.example.gauges
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.TimeZone
 
@@ -28,5 +29,13 @@ class SheetTest {
         assertEquals("нет данных", row[16])
         assertEquals("", row[17])
         assertEquals(Confidence.INSUFFICIENT.label, row[19])
+    }
+
+    @Test fun formatErrorGivesClearRussianMessageFor403() {
+        val msg = Sheet.formatError(403, "The caller does not have permission", "nick@gmail.com")
+        assertTrue(msg.contains("403"))
+        assertTrue(msg.contains("nick@gmail.com"))
+        assertTrue(msg.contains("доступ", ignoreCase = true))
+        assertEquals("ошибка 500: backend error", Sheet.formatError(500, "backend error", "nick@gmail.com"))
     }
 }

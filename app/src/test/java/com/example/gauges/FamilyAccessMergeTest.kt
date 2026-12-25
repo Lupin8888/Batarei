@@ -405,4 +405,109 @@ class FamilyAccessMergeTest {
         assertFalse(FamilyShare.invalidateShowcaseKey(published, "ZF8", failedPhone))
         assertTrue(FamilyShare.diffShowcaseToPublish("uidA", listOf(newerPhone), published).isEmpty())
     }
+
+    @Test
+    fun momUpgradeFrom049GovTo059RetiresGovWithoutTouchingSecondPhone() {
+        // 1. Мама переезжает с v0.49 (ключ «ГОВ», SM-A566E, без deviceId) на v0.59 (ключ «ОВ»)
+        val momDiag = listOf(
+            FamilyShare.PhoneDiagEntry(key = "ГОВ", model = "SM-A566E", code = 49, deviceId = "", ts = 1_000L),
+            FamilyShare.PhoneDiagEntry(key = "ОВ", model = "SM-A566E", code = 59, deviceId = "id_mom_59", ts = 2_000L),
+        )
+        val retiredMom = FamilyShare.retiredSelfKeysFromDiag(
+            currentSourceName = "ОВ",
+            currentModel = "SM-A566E",
+            currentCode = 59,
+            currentDeviceId = "id_mom_59",
+            aliases = emptySet(),
+            diagPhones = momDiag,
+        )
+        assertTrue("ГОВ" in retiredMom)
+        assertTrue("SM-A566E" in retiredMom)
+        assertFalse("ОВ" in retiredMom)
+
+        // 2. Второй реальный телефон на том же аккаунте (другая модель, другой deviceId, либо актуальная версия) не удаляется
+        val multiPhoneDiag = listOf(
+            FamilyShare.PhoneDiagEntry(key = "ГОВ", model = "SM-A566E", code = 49, deviceId = ""),
+            FamilyShare.PhoneDiagEntry(key = "S23", model = "SM-S918B", code = 49, deviceId = ""),
+            FamilyShare.PhoneDiagEntry(key = "A56_second_59", model = "SM-A566E", code = 59, deviceId = "id_other"),
+            FamilyShare.PhoneDiagEntry(key = "A56_second_id", model = "SM-A566E", code = 55, deviceId = "id_other_2"),
+            FamilyShare.PhoneDiagEntry(key = "ОВ", model = "SM-A566E", code = 59, deviceId = "id_mom_59"),
+        )
+        val retiredMulti = FamilyShare.retiredSelfKeysFromDiag(
+            currentSourceName = "ОВ",
+            currentModel = "SM-A566E",
+            currentCode = 59,
+            currentDeviceId = "id_mom_59",
+            aliases = emptySet(),
+            diagPhones = multiPhoneDiag,
+        )
+        assertTrue("ГОВ" in retiredMulti)
+        assertFalse("S23" in retiredMulti)
+        assertFalse("A56_second_59" in retiredMulti)
+        assertFalse("A56_second_id" in retiredMulti)
+
+        // 3. Неоднозначность: два старых v0.49 телефона одинаковой модели без deviceId — ни один не удаляется вслепую
+        val ambiguousDiag = listOf(
+            FamilyShare.PhoneDiagEntry(key = "ГОВ1", model = "SM-A566E", code = 49, deviceId = ""),
+            FamilyShare.PhoneDiagEntry(key = "ГОВ2", model = "SM-A566E", code = 49, deviceId = ""),
+            FamilyShare.PhoneDiagEntry(key = "ОВ", model = "SM-A566E", code = 59, deviceId = "id_mom_59"),
+        )
+        val retiredAmbiguous = FamilyShare.retiredSelfKeysFromDiag(
+            currentSourceName = "ОВ",
+            currentModel = "SM-A566E",
+            currentCode = 59,
+            currentDeviceId = "id_mom_59",
+            aliases = emptySet(),
+            diagPhones = ambiguousDiag,
+        )
+        assertFalse("ГОВ1" in retiredAmbiguous)
+        assertFalse("ГОВ2" in retiredAmbiguous)
+
+        // 4. Совпадение стабильного deviceId при смене имени в v0.59+ надёжно чистит старый ключ
+        val sameIdDiag = listOf(
+            FamilyShare.PhoneDiagEntry(key = "СтароеИмя", model = "SM-A566E", code = 59, deviceId = "id_mom_59"),
+            FamilyShare.PhoneDiagEntry(key = "ДругойТелефон", model = "SM-A566E", code = 59, deviceId = "id_second"),
+        )
+        val retiredById = FamilyShare.retiredSelfKeysFromDiag(
+            currentSourceName = "НовоеИмя",
+            currentModel = "SM-A566E",
+            currentCode = 59,
+            currentDeviceId = "id_mom_59",
+            aliases = emptySet(),
+            diagPhones = sameIdDiag,
+        )
+        assertTrue("СтароеИмя" in retiredById)
+        assertFalse("ДругойТелефон" in retiredById)
+    }
+
+    @Test
+    fun localShowcaseCandidatesAndRulesSanitizationPreserveTs() {
+        val localPhone = Gauge("SM-A566E.v2", Kind.PHONE, 108, temp = Double.NaN, ts = 123_456L, badge = "  НВ123 ", sourceName = "a.b#c\$d[e]/f")
+        val localWatch = Gauge("SGW6", Kind.WATCH, 75, temp = 30.5, ts = 120_000L, sourceName = "SGW6")
+        val foreignWatch = snap("uidB", "watch_b", "ForeignWatch", Kind.WATCH, pct = 60).toGauge()
+        val localBt = Gauge("A".repeat(80), Kind.BT, -5, ts = 111_000L, sourceName = "AA:BB:CC:DD")
+
+        val candidates = FamilyShare.localShowcaseCandidates(localPhone, localWatch, listOf(localBt, foreignWatch))
+        assertEquals(3, candidates.size)
+        assertTrue(candidates.none(FamilyShare::isForeignFamilyRow))
+
+        val phoneSnap = FamilyShare.snapshotFromGauge("uidA", localPhone)!!
+        assertEquals("a_b_c_d_e__f", phoneSnap.deviceKey)
+        assertEquals(100, phoneSnap.pct)
+        assertNull(phoneSnap.temp)
+        assertEquals(123_456L, phoneSnap.ts)
+        assertEquals("НВ12", phoneSnap.badge)
+
+        val map = FamilyShare.toFirebaseMap(phoneSnap)
+        assertEquals("a_b_c_d_e__f", map["deviceKey"])
+        assertEquals(123_456L, map["ts"])
+        assertEquals(100, map["pct"])
+        assertFalse(map.containsKey("temp"))
+        assertTrue(FamilyShare.TELEMETRY_FIELDS.containsAll(map.keys))
+
+        val btSnap = FamilyShare.snapshotFromGauge("uidA", localBt)!!
+        assertEquals(64, btSnap.name.length)
+        assertEquals(0, btSnap.pct)
+        assertEquals(111_000L, btSnap.ts)
+    }
 }

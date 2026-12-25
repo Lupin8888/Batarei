@@ -232,8 +232,8 @@ object ArcRenderer {
         }
         val slotW = dia * 1.30f            // ширина места под круг (круг + зазор)
         val slotH = dia * 1.17f            // высота места: дуга + число снизу
-        val padX = dia * 0.30f
-        val padY = dia * 0.12f
+        val padX = if (rowMode == 2) min(dia * 0.30f, w * 0.12f) else dia * 0.30f
+        val padY = if (rowMode == 2) min(dia * 0.12f, h * 0.06f) else dia * 0.12f
         val cols = max(1, ((w - 2 * padX) / slotW).toInt())
         val autoRows = max(1, ((h - 2 * padY) / slotH).toInt())
         val rows = when (rowMode) {
@@ -243,7 +243,7 @@ object ArcRenderer {
         }
         val cw = (w - 2 * padX) / cols
         val ch = if (rowMode == 2) max(1f, (h - 2 * padY) / 2f) else (h - 2 * padY) / rows
-        val circleDia = if (rowMode == 2) min(cw * 0.82f, max(dia * 0.86f, ch * 0.86f)) else min(cw * 0.82f, ch * 0.86f)
+        val circleDia = min(cw * 0.82f, ch * 0.86f)
         return Grid(cols, rows, padX, padY, cw, ch, circleDia)
     }
 

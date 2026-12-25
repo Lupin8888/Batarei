@@ -296,7 +296,13 @@ object Charges {
         val since = System.currentTimeMillis() - 40L * 86_400_000L
         val samples = Reports.samplesSince(c, since)
         val charges = Reports.allCharges(c)
-        AnalyticsSync.autoSync(c, samples, charges)
+        AnalyticsSync.autoSync(
+            c,
+            samples,
+            charges,
+            designCapacityMah = DevicePassport.ensureDesignCapacity(c),
+            measuredHardwareCycles = Reports.latestMeasuredCycles(c),
+        )
         AnalyticsSync.retryPending(c)
     }
 

@@ -171,6 +171,22 @@ object FamilyShare {
         return if (drop.isEmpty()) rows else rows.filterNot { it in drop }
     }
 
+    /**
+     * Старые ключи текущего устройства, оставшиеся после первичной настройки или переименования
+     * (когда до сохранения имени в базу уже успел уйти Build.MODEL или прежний alias).
+     */
+    fun retiredSelfKeys(currentSourceName: String, model: String, aliases: Set<String>): Set<String> {
+        val currentKey = fbKey(currentSourceName.trim())
+        if (currentKey.isBlank()) return emptySet()
+        val candidates = buildSet {
+            aliases.map { fbKey(it.trim()) }.filter { it.isNotBlank() }.forEach(::add)
+            val modelKey = fbKey(model.trim())
+            if (modelKey.isNotBlank()) add(modelKey)
+        }
+        return candidates.filter { it != currentKey }.toSet()
+    }
+
+    
     fun snapshotFromGauge(ownerUid: String, g: Gauge): Snapshot? {
         if (!isShowcaseKind(g.kind)) return null
         // В live пишем реальный deviceKey, не foreign prefix

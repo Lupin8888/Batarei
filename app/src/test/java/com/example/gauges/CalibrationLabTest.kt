@@ -214,8 +214,11 @@ class CalibrationLabTest {
     @Test
     fun foldPassportSuggests4400AndSohUnreliableAbove105() {
         assertEquals(4400, DevicePassport.suggestMah("SM-F946B"))
-        assertEquals(4400, DevicePassport.suggestMah("ZF8"))
+        assertEquals(5000, DevicePassport.suggestMah("ZF8"))
+        assertEquals(5000, DevicePassport.suggestMah("SM-F976B"))
         assertEquals(5000, DevicePassport.suggestMah("SM-S918B"))
+        assertEquals(10090, DevicePassport.suggestMah("SM-T975"))
+        assertEquals(10090, DevicePassport.suggestMah("Планшет"))
         assertEquals("unreliable", DevicePassport.sohQuality(125.1))
         assertEquals("ok", DevicePassport.sohQuality(92.7))
         val a = CapacityLab.assess(
@@ -224,6 +227,15 @@ class CalibrationLabTest {
         )
         assertEquals("unreliable", a.sohQuality)
         assertTrue(a.guidance.any { it.contains("недостоверен", ignoreCase = true) })
+    }
+
+    @Test
+    fun scaledChargeCounterDetectedOnlyForHighCapHighK() {
+        assertTrue(DevicePassport.isScaledChargeCounter(calKnown = true, calK = 2.43, designCapacityMah = 10090))
+        assertTrue(!DevicePassport.isScaledChargeCounter(calKnown = true, calK = 0.98, designCapacityMah = 5000))
+        assertTrue(!DevicePassport.isScaledChargeCounter(calKnown = true, calK = 0.87, designCapacityMah = 5000))
+        assertTrue(!DevicePassport.isScaledChargeCounter(calKnown = false, calK = 2.43, designCapacityMah = 10090))
+        assertEquals(9095, ChargeMath.estimateCapacityMah(1122.8 * 2.43, 30, 60))
     }
 
     @Test

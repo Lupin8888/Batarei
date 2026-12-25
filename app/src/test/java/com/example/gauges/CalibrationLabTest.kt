@@ -259,6 +259,22 @@ class CalibrationLabTest {
         assertEquals(1, exact["провод (сеть) (смена)"]!!.sessionCount)
     }
 
+    @Test
+    fun retiredSelfKeysReturnsOldModelAndAliasesWithoutCurrent() {
+        assertEquals(
+            setOf("SM-A546B"),
+            FamilyShare.retiredSelfKeys("Папа", "SM-A546B", emptySet()),
+        )
+        assertEquals(
+            emptySet<String>(),
+            FamilyShare.retiredSelfKeys("SM-F976B", "SM-F976B", setOf("SM-F976B")),
+        )
+        assertEquals(
+            setOf("old_name", "SM-A546B"),
+            FamilyShare.retiredSelfKeys("Мама", "SM-A546B", setOf("old_name", "Мама")),
+        )
+    }
+    
     private fun charge(pct0: Int, pct1: Int, mah: Int, est: Int) = ChargeRecord(
         start = pct0 * 1000L, end = pct1 * 1000L, durationMin = 40,
         pct0 = pct0, pct1 = pct1, pctMax = pct1, mah = mah, type = "провод (сеть)",

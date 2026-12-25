@@ -196,6 +196,13 @@ object Cloud {
         runCatching { familyLive()?.child(id)?.child(key(deviceKey))?.removeValue() }
     }
 
+    fun clearDevice(deviceKey: String) {
+        if (deviceKey.isBlank()) return
+        val k = key(deviceKey)
+        targets().forEach { runCatching { it.child("devices").child(k).removeValue() } }
+        clearFamilyLive(deviceKey)
+    }
+
     fun parseMembershipFlag(s: DataSnapshot): Boolean =
         s.getValue(Boolean::class.java) == true || s.getValue(String::class.java) == "true"
 
@@ -721,11 +728,29 @@ class LiveService : Service() {
         return DeviceIdentity.aliases(c) + DeviceIdentity.legacyKey(c) + fbKey(Cfg.sourceName(c))
     }
 
+    private val cleanedRetiredKeys = mutableSetOf<String>()
+
+    private fun retiredKeysForThisDevice(c: Context): Set<String> =
+        FamilyShare.retiredSelfKeys(Cfg.sourceName(c), Build.MODEL, DeviceIdentity.aliases(c))
+
+    private fun purgeRetiredSelfKeys(c: Context) {
+        if (Cloud.uid().isNullOrBlank()) return
+        val retired = retiredKeysForThisDevice(c)
+        for (oldKey in retired) {
+            if (cleanedRetiredKeys.add(oldKey)) {
+                publishedFamilyShowcase.remove(oldKey)
+                Cloud.clearDevice(oldKey)
+            }
+        }
+    }
+
     /** При входе в семью / догрузке устройств / смене цвета — публикует только новые или изменившиеся снимки. */
     private fun republishOwnFamilyShowcase(c: Context, force: Boolean = false) {
         if (familyMembership != FamilyShare.Membership.Yes) return
         val uid = Cloud.uid().orEmpty()
         if (uid.isBlank()) return
+        purgeRetiredSelfKeys(c)
+        val retired = retiredKeysForThisDevice(c)
         val myName = Cfg.sourceName(c)
         val current = me?.let {
             Gauge(
@@ -738,7 +763,8 @@ class LiveService : Service() {
             current?.let { add(it) }
             addAll(remote.filter {
                 FamilyShare.isShowcaseKind(it.kind) && !FamilyShare.isForeignFamilyRow(it) &&
-                    !(current != null && it.kind == Kind.PHONE && it.stableName == myName)
+                    !(current != null && it.kind == Kind.PHONE && it.stableName == myName) &&
+                    !(it.kind == Kind.PHONE && fbKey(it.stableName) in retired)
             })
         }
         val collapsed = FamilyShare.collapseDuplicateTablets(
@@ -897,7 +923,12 @@ class LiveService : Service() {
             me?.let { rows += Gauge(myName, Kind.PHONE, it.pct, it.temp, it.charging, System.currentTimeMillis(),
                 form = Cfg.form(c), owner = Cfg.ownerKey(c),
                 badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c)) }
-            rows += remote.filterNot { it.kind == Kind.PHONE && it.stableName == myName && me != null }
+            purgeRetiredSelfKeys(c)
+            val retired = retiredKeysForThisDevice(c)
+            rows += remote.filterNot {
+                (it.kind == Kind.PHONE && it.stableName == myName && me != null) ||
+                    (it.kind == Kind.PHONE && fbKey(it.stableName) in retired)
+            }
             rows += bt.values
             val uid = Cloud.uid().orEmpty()
             val (offlineUid, offlineForeign) = Store.loadFamilyCache(c)

@@ -188,12 +188,21 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         Button({
+                            val oldSource = Cfg.sourceName(this@MainActivity)
+                            val newName = name.trim()
                             prefs.edit().apply {
-                                if (!configured) putString("name", name.trim()).putString("watch", watch.trim())
+                                if (!configured) putString("name", newName).putString("watch", watch.trim())
                             }
                                 .putString("ownerName", owner.trim()).putInt("ownerColor", ownerColor)
                                 .putBoolean("ownerColorPending", true)
                                 .putString("form", form).apply()
+                            if (!configured) {
+                                val retired = FamilyShare.retiredSelfKeys(newName, android.os.Build.MODEL, setOf(oldSource))
+                                retired.forEach { oldKey ->
+                                    DeviceIdentity.rememberAlias(this@MainActivity, oldKey)
+                                    Cloud.clearDevice(oldKey)
+                                }
+                            }
                             configured = true
                             stopService(Intent(this@MainActivity, LiveService::class.java))
                             startLive(this@MainActivity)

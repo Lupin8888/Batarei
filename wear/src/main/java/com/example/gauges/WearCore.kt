@@ -23,22 +23,25 @@ object WStore {
 
     fun ren(c: Context) = Renames.fromJson(p(c).getString("ren", null))
 
+    internal fun pickOwnWatch(rows: List<Gauge>, sourceName: String, ren: Map<String, String>): Gauge? {
+        // Исключаем чужие семейные часы (f/...), чтобы они не перехватывали роль своих часов.
+        val watches = rows.filter { it.kind == Kind.WATCH && !it.stableName.startsWith("f/") }
+        val canon = Renames.canon(sourceName, ren)
+        return watches.firstOrNull { it.stableName == sourceName }
+            ?: watches.firstOrNull { it.stableName == canon }
+            ?: watches.singleOrNull()
+    }
+
     /** Все индикаторы: данные с телефона, а строку часов заменяем живыми данными (значок владельца — с телефона). */
     fun all(c: Context): List<Gauge> {
         val b = Battery.read(c)
         val rows0 = gaugesFromJson(p(c).getString("rows", "[]"))
         val sourceName = p(c).getString("sourceWatchName", null) ?: watchName(c)
-        // Своя запись: по имени из телефона; по нему же после старого переименования; иначе единственные часы в списке
-        // (с телефона 0.32 имя могло не совпасть — тогда часы показывались дважды: застывшие и живые).
-        val watches = rows0.filter { it.kind == Kind.WATCH }
-        val canon = Renames.canon(sourceName, ren(c))
-        val mine = watches.firstOrNull { it.stableName == sourceName }
-            ?: watches.firstOrNull { it.stableName == canon }
-            ?: watches.singleOrNull()
+        val mine = pickOwnWatch(rows0, sourceName, ren(c))
         val me = Gauge(watchName(c), Kind.WATCH, b.pct, b.temp, b.charging, System.currentTimeMillis(),
             owner = mine?.owner ?: "", badge = mine?.badge ?: "", badgeColor = mine?.badgeColor ?: 0,
             sourceName = mine?.stableName ?: sourceName)
-        val rows = rows0.filterNot { it === mine || (it.kind == Kind.WATCH && it.stableName == sourceName) }
+        val rows = rows0.filterNot { it === mine || (it.kind == Kind.WATCH && !it.stableName.startsWith("f/") && it.stableName == sourceName) }
         return WatchGrid.order(rows + me)
     }
 

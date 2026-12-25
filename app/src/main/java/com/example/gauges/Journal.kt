@@ -129,7 +129,7 @@ object Journal {
             val cal = Charges.cal(c)
             w.write("# ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) · app ${BuildConfig.VERSION_NAME}\n")
             w.write("# fingerprint=${Build.FINGERPRINT}\n")
-            w.write("# calibration=${cal.text()} · last=${Cfg.p(c).getString("lastCalNote", "")}\n")
+            w.write("# calibration=${cal.text(Charges.isCcScaled(c, cal))} · last=${Cfg.p(c).getString("lastCalNote", "")}\n")
             w.write("# columns: raw sensor values; cur/avg — OEM units (мА or мкА); t_dC — tenths °C; cc — µAh\n")
             w.write("ts,el,up,ev,pct,t_dC,mv,plug,st,cur,avg,cc,cyc,scr,dnd\n")
             db(c).rawQuery("SELECT ts,el,up,ev,pct,t,mv,plug,st,cur,avg,cc,cyc,scr,dnd FROM s ORDER BY ts", null).use { cur ->

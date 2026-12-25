@@ -7,6 +7,7 @@ import android.os.BatteryManager
 import android.os.Build
 import com.example.gauges.shared.Kind
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Диагностика датчиков батареи: сырые значения, нормализация, качество данных.
@@ -17,6 +18,7 @@ object SensorDiagnostics {
         val intent = c.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val bm = c.getSystemService(BatteryManager::class.java)
         val cal = Charges.cal(c)
+        val ccScaled = Charges.isCcScaled(c, cal)
         val cur = prop(bm, BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
         val avg = prop(bm, BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
         val cc = prop(bm, BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
@@ -60,16 +62,20 @@ object SensorDiagnostics {
                 quality = if (mv != null) "OK" else "Нет данных",
                 detail = "Напряжение ячейки/пакета, не вход зарядного устройства",
             ))
-            add(currentReading("CURRENT_NOW", "Ток сейчас", cur, cal, plug > 0))
-            add(currentReading("CURRENT_AVERAGE", "Ток средний", avg, cal, plug > 0))
+            add(currentReading("CURRENT_NOW", "Ток сейчас", cur, cal, plug > 0, ccScaled))
+            add(currentReading("CURRENT_AVERAGE", "Ток средний", avg, cal, plug > 0, ccScaled))
             add(SensorReading(
                 id = "cc", title = "CHARGE_COUNTER",
                 raw = cc?.toString() ?: "нет",
-                normalized = cc?.let { "${cc / 1000} мАч" },
-                origin = DataOrigin.MEASURED,
+                normalized = cc?.let {
+                    if (ccScaled) "${(it / 1000.0 * cal.k).roundToInt()} мАч (сырой ${it / 1000} × ${"%.2f".format(cal.k)})"
+                    else "${it / 1000} мАч"
+                },
+                origin = if (ccScaled) DataOrigin.CALCULATED else DataOrigin.MEASURED,
                 quality = when {
                     cc == null -> "Нет данных"
                     cc == 0 -> "Подозрительно (0)"
+                    ccScaled -> "Занижен OEM · поправка ×${"%.2f".format(cal.k)}"
                     else -> "OK"
                 },
                 detail = "Кулонометрический счётчик Android (мкАч)",
@@ -142,7 +148,7 @@ object SensorDiagnostics {
             fingerprint = Build.FINGERPRINT,
             capabilities = caps,
             sensors = sensors,
-            calibrationText = cal.text(),
+            calibrationText = cal.text(ccScaled),
             lastCalibrationNote = Cfg.p(c).getString("lastCalNote", "") ?: "",
             sampleMode = sampleMode,
             lastSyncTs = Cfg.p(c).getLong("analyticsLastSync", 0L).takeIf { it > 0L },
@@ -155,24 +161,36 @@ object SensorDiagnostics {
     private fun prop(bm: BatteryManager, id: Int): Int? =
         bm.getIntProperty(id).takeIf { it != Int.MIN_VALUE }
 
-    private fun currentReading(id: String, title: String, raw: Int?, cal: Charges.Cal, charging: Boolean): SensorReading {
+    private fun currentReading(
+        id: String,
+        title: String,
+        raw: Int?,
+        cal: Charges.Cal,
+        charging: Boolean,
+        ccScaled: Boolean = false,
+    ): SensorReading {
         if (raw == null) {
             return SensorReading(id, title, "нет", null, DataOrigin.MEASURED, "Нет данных",
                 "OEM не отдаёт свойство или значение Int.MIN_VALUE")
         }
         val unit = ChargeMath.inferUnit(cal.unit, abs(raw))
         val unitLabel = if (unit == 1000) "мкА" else "мА"
-        val amps = Charges.amps(raw, cal)
+        val amps = Charges.amps(raw, cal, ccScaled)
         val quality = when {
             abs(raw) > 50_000_000 -> "Выброс"
             raw == 0 && charging -> "0 на ЗУ — возможен зависший датчик / порог"
             !cal.known -> "Нормализовано без своей калибровки"
             else -> "OK"
         }
+        val factorSuffix = when {
+            !cal.known -> ""
+            ccScaled -> " · счётчик ×${"%.2f".format(cal.k)}"
+            else -> " · ÷${"%.2f".format(cal.k)}"
+        }
         return SensorReading(
             id = id, title = title,
             raw = "$raw ($unitLabel сырые)",
-            normalized = "%+.3f А".format(amps) + if (cal.known) " · ×${"%.2f".format(cal.k)}" else "",
+            normalized = "%+.3f А".format(amps) + factorSuffix,
             origin = if (cal.known) DataOrigin.CALCULATED else DataOrigin.ESTIMATED,
             quality = quality,
             detail = "Знак и единицы зависят от OEM; абсолютная калибровка без эталонного амперметра недоступна",

@@ -385,18 +385,28 @@ object AnalyticsSync {
      * Автосинхронизация после зарядки / по расписанию UI:
      * сводки day/week/month, ночи, компактный ряд, baseline-алерты.
      */
-    fun autoSync(c: Context, samples: List<BatterySample>, charges: List<ChargeRecord>) {
+    fun autoSync(
+        c: Context,
+        samples: List<BatterySample>,
+        charges: List<ChargeRecord>,
+        designCapacityMah: Int? = null,
+        measuredHardwareCycles: Int? = null,
+    ) {
         if (!Cloud.active()) return
         val app = c.applicationContext
         io.execute {
             try {
                 val now = System.currentTimeMillis()
+                val designCap = designCapacityMah ?: DevicePassport.ensureDesignCapacity(app)
+                val hwCycles = measuredHardwareCycles ?: Reports.latestMeasuredCycles(app)
                 for (period in ReportPeriod.entries) {
                     val report = BatteryAnalytics.buildReport(
                         period = period,
                         nowMs = now,
                         allSamples = samples,
                         allCharges = charges,
+                        measuredHardwareCycles = hwCycles,
+                        designCapacityMah = designCap,
                     )
                     publishSummary(app, report)
                 }

@@ -309,7 +309,7 @@ object CalibrationPassport {
         // Восстановить действующий chargeCal
         val cal = Charges.Cal(prev.unit, prev.sign, prev.ks.ifEmpty { listOf(prev.k) }, 0, prev.fingerprint.ifBlank { Build.FINGERPRINT })
         Cfg.p(c).edit().putString("chargeCal", cal.toJson().toString())
-            .putString("lastCalNote", "откат: ${cal.text().removePrefix("ток: ")}").apply()
+            .putString("lastCalNote", "откат: ${cal.text(Charges.isCcScaled(c, cal)).removePrefix("ток: ")}").apply()
         return true
     }
 

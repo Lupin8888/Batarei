@@ -343,7 +343,8 @@ object GuidedCalibration {
         if (s.step != Step.COLLECT && s.step != Step.CONTROL) return s
         val dt = if (s.lastTs > 0) (now - s.lastTs).coerceIn(0L, 60_000L) else 0L
         val cal = Charges.cal(c)
-        val amps = cur?.let { Charges.amps(it, cal) }
+        val ccScaled = Charges.isCcScaled(c, cal)
+        val amps = cur?.let { Charges.amps(it, cal, ccScaled) }
         val point = LivePoint(now, pct, cur, cc, tempDc, mv, st, amps)
         if (s.step == Step.COLLECT) {
             val holdAdd = if (st == 4) dt else 0L

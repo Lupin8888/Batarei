@@ -217,6 +217,8 @@ class CalibrationLabTest {
         assertEquals(5000, DevicePassport.suggestMah("ZF8"))
         assertEquals(5000, DevicePassport.suggestMah("SM-F976B"))
         assertEquals(5000, DevicePassport.suggestMah("SM-S918B"))
+        assertEquals(5000, DevicePassport.suggestMah("SM-A566E"))
+        assertEquals(5000, DevicePassport.suggestMah("Galaxy A56"))
         assertEquals(10090, DevicePassport.suggestMah("SM-T975"))
         assertEquals(10090, DevicePassport.suggestMah("Планшет"))
         assertEquals("unreliable", DevicePassport.sohQuality(125.1))
@@ -236,6 +238,11 @@ class CalibrationLabTest {
         assertTrue(!DevicePassport.isScaledChargeCounter(calKnown = true, calK = 0.87, designCapacityMah = 5000))
         assertTrue(!DevicePassport.isScaledChargeCounter(calKnown = false, calK = 2.43, designCapacityMah = 10090))
         assertEquals(9095, ChargeMath.estimateCapacityMah(1122.8 * 2.43, 30, 60))
+        val tabCal = Charges.Cal(unit = 1, sign = 1, ks = listOf(2.43), bad = 0, fp = "fp")
+        assertEquals(1.0, Charges.amps(1000, tabCal, ccScaled = true), 1e-6)
+        assertEquals(1.0 / 2.43, Charges.amps(1000, tabCal, ccScaled = false), 1e-6)
+        assertTrue(tabCal.text(ccScaled = true).contains("счётчик ×2.43"))
+        assertTrue(tabCal.text(ccScaled = false).contains("поправка ÷2.43"))
     }
 
     @Test

@@ -140,15 +140,24 @@ class WatchScreenActivity : ComponentActivity() {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(prevDp).clip(CircleShape).background(Color.Black)
                     .pointerInput(lay, swapFrom, cfg, gauges, ren) {
-                        detectTapGestures { o ->
-                            val target = WatchGrid.hit(lay, o.x, o.y) ?: return@detectTapGestures
-                            val source = swapFrom
-                            if (source == null) pick = target else {
-                                val next = CircleSlots.swap(cfg.slots, source, target, gauges, cfg.circles, ren)
-                                if (source == target || next != cfg.slots) swapFrom = null
-                                if (next != cfg.slots) commit(cfg.copy(slots = next))
-                            }
-                        }
+                        detectTapGestures(
+                            onLongPress = { o ->
+                                val target = WatchGrid.hit(lay, o.x, o.y) ?: return@detectTapGestures
+                                if (!CircleSlots.locked(cfg.slots[target], gauges.getOrNull(target), cfg.circles, ren)) {
+                                    pick = null
+                                    swapFrom = if (swapFrom == target) null else target
+                                }
+                            },
+                            onTap = { o ->
+                                val target = WatchGrid.hit(lay, o.x, o.y) ?: return@detectTapGestures
+                                val source = swapFrom
+                                if (source == null) pick = target else {
+                                    val next = CircleSlots.swap(cfg.slots, source, target, gauges, cfg.circles, ren)
+                                    if (source == target || next != cfg.slots) swapFrom = null
+                                    if (next != cfg.slots) commit(cfg.copy(slots = next))
+                                }
+                            },
+                        )
                     }) {
                     Text(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()), fontSize = 13.sp, color = Color(0xFFCCCCCC),
                         modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp))

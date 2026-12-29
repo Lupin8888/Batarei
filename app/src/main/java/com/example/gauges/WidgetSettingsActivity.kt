@@ -7,15 +7,19 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import com.example.gauges.shared.CircleSlots
 import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -44,6 +48,8 @@ class WidgetSettingsActivity : ComponentActivity() {
                 Surface(shape = MaterialTheme.shapes.extraLarge) {
                     var st by remember { mutableStateOf(WCfg.of(this@WidgetSettingsActivity, id)) }
                     var saved by remember { mutableStateOf(st) }
+                    var slotsRev by remember { mutableIntStateOf(0) }
+                    var swapFrom by remember { mutableStateOf<Int?>(null) }
                     val scope = rememberCoroutineScope()
                     fun save(close: Boolean = false) {
                         WCfg.save(this@WidgetSettingsActivity, id, saved, st)
@@ -58,18 +64,89 @@ class WidgetSettingsActivity : ComponentActivity() {
                     val rawW = max(1, (wDp * dens).toInt()); val rawH = max(1, (hDp * dens).toInt())
                     val m = ArcRenderer.cappedRenderMetrics(rawW, rawH, dens)
                     val g = ArcRenderer.grid(m.widthPx, m.heightPx, m.density, st.scale, st.rowMode)
-                    val bmp = remember(st) {
+                    val prefs = remember(slotsRev) { PhoneCirclePrefs.get(this@WidgetSettingsActivity) }
+                    val ren = remember(slotsRev) { Cloud.renamedLocal(this@WidgetSettingsActivity) }
+                    val pins = remember(slotsRev) { Slots.get(this@WidgetSettingsActivity, id) }
+                    val count = g.cols * g.rows
+                    val resolved = remember(slotsRev, count) {
+                        CircleSlots.resolve(pins, count, data, prefs, ren)
+                    }
+                    LaunchedEffect(count) {
+                        if (swapFrom != null && swapFrom!! >= count) swapFrom = null
+                    }
+                    val bmp = remember(st, resolved, swapFrom) {
                         ArcRenderer.render(this@WidgetSettingsActivity, m.widthPx, m.heightPx, g,
-                            Slots.resolve(this@WidgetSettingsActivity, id, g.cols * g.rows, data), st, m.density)
+                            resolved, st, m.density, selected = swapFrom)
                     }
 
                     Column(Modifier.padding(20.dp).widthIn(min = 300.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Настройки виджета", style = MaterialTheme.typography.titleLarge)
-                        Image(bmp.asImageBitmap(), "Предпросмотр", Modifier.fillMaxWidth().heightIn(max = 220.dp),
-                            contentScale = ContentScale.Fit)
-                        Text("Сейчас: ${g.cols}×${g.rows}, кругов ${g.cols * g.rows}. Размер виджета ${wDp}×${hDp} dp.",
-                            style = MaterialTheme.typography.bodySmall)
+                        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            val aspect = m.widthPx.toFloat() / m.heightPx.toFloat()
+                            val maxH = 220.dp
+                            val (dispW, dispH) = if (maxWidth / aspect <= maxH) {
+                                maxWidth to (maxWidth / aspect)
+                            } else {
+                                (maxH * aspect) to maxH
+                            }
+                            Box(
+                                Modifier.size(dispW, dispH).pointerInput(g, swapFrom, resolved, pins, prefs, ren) {
+                                    detectTapGestures { offset ->
+                                        if (size.width <= 0 || size.height <= 0) return@detectTapGestures
+                                        val bx = offset.x * m.widthPx / size.width
+                                        val by = offset.y * m.heightPx / size.height
+                                        val tapped = ArcRenderer.hit(g, bx, by) ?: return@detectTapGestures
+                                        val from = swapFrom
+                                        if (from == null) {
+                                            if (!CircleSlots.locked(pins[tapped], resolved.getOrNull(tapped), prefs, ren)) {
+                                                swapFrom = tapped
+                                            }
+                                        } else if (from == tapped) {
+                                            swapFrom = null
+                                        } else {
+                                            val next = CircleSlots.swap(pins, from, tapped, resolved, prefs, ren)
+                                            swapFrom = null
+                                            if (next != pins) {
+                                                Slots.save(this@WidgetSettingsActivity, id, next)
+                                                slotsRev++
+                                                scope.launch { updateCircleWidget(applicationContext, id) }
+                                            }
+                                        }
+                                    }
+                                },
+                            ) {
+                                Image(bmp.asImageBitmap(), "Предпросмотр", Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.FillBounds)
+                            }
+                        }
+                        Text(
+                            if (swapFrom == null) {
+                                "Сейчас: ${g.cols}×${g.rows}, кругов $count. Размер ${wDp}×${hDp} dp. " +
+                                    "Нажмите на круг, чтобы поменять устройства местами."
+                            } else {
+                                "Выбран круг ${swapFrom!! + 1} (${resolved.getOrNull(swapFrom!!)?.name ?: "пусто"}). " +
+                                    "Нажмите на второй круг для обмена."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (swapFrom != null) {
+                                TextButton({ swapFrom = null }) { Text("Отменить выбор") }
+                            } else if (pins.isNotEmpty()) {
+                                TextButton({
+                                    Slots.clear(this@WidgetSettingsActivity, id)
+                                    slotsRev++
+                                    scope.launch { updateCircleWidget(applicationContext, id) }
+                                }) { Text("Сбросить расстановку") }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            TextButton({
+                                startActivity(Intent(this@WidgetSettingsActivity, DevicesActivity::class.java)
+                                    .putExtra(DevicesActivity.EXTRA_SHOW_ORDER, true)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }) { Text("Порядок устройств") }
+                        }
                         Text("Ряды", style = MaterialTheme.typography.bodyMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(0 to "Авто", 1 to "1 ряд", 2 to "2 ряда").forEach { (mode, label) ->

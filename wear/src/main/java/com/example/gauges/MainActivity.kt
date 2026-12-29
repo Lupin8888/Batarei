@@ -90,22 +90,32 @@ class MainActivity : ComponentActivity() {
                 // первый экран — только круги; размер и число кругов задаются на телефоне
                 item {
                     Box(Modifier.size(sizeDp.dp).pointerInput(lay, swapFrom, cfg, gauges, ren) {
-                        detectTapGestures { o ->
-                            val i = WatchGrid.hit(lay, o.x, o.y) ?: return@detectTapGestures
-                            val from = swapFrom
-                            if (from != null) {
-                                if (i == from) swapFrom = null
-                                else if (canUse(i) && canUse(from)) {
-                                    val slots = CircleSlots.swap(cfg.slots, from, i, gauges, cfg.circles, ren)
-                                    WStore.changeCfg(this@MainActivity, cfg.copy(slots = slots))
-                                    swapFrom = null
+                        detectTapGestures(
+                            onLongPress = { o ->
+                                val i = WatchGrid.hit(lay, o.x, o.y) ?: return@detectTapGestures
+                                if (canUse(i)) {
+                                    visibility = false
+                                    pick = null
+                                    swapFrom = if (swapFrom == i) null else i
                                 }
-                            } else {
-                                visibility = false
-                                pick = if (pick == i) null else i
-                                if (pick != null) scope.launch { state.animateScrollToItem(2) }
-                            }
-                        }
+                            },
+                            onTap = { o ->
+                                val i = WatchGrid.hit(lay, o.x, o.y) ?: return@detectTapGestures
+                                val from = swapFrom
+                                if (from != null) {
+                                    if (i == from) swapFrom = null
+                                    else if (canUse(i) && canUse(from)) {
+                                        val slots = CircleSlots.swap(cfg.slots, from, i, gauges, cfg.circles, ren)
+                                        WStore.changeCfg(this@MainActivity, cfg.copy(slots = slots))
+                                        swapFrom = null
+                                    }
+                                } else {
+                                    visibility = false
+                                    pick = if (pick == i) null else i
+                                    if (pick != null) scope.launch { state.animateScrollToItem(2) }
+                                }
+                            },
+                        )
                     }) { Image(bmp.asImageBitmap(), "Батареи", Modifier.fillMaxSize()) }
                 }
                 // Автообновление через телефон: один раз разрешить установку
@@ -135,7 +145,7 @@ class MainActivity : ComponentActivity() {
                     Text(when {
                         swapFrom != null -> "Выберите второе место. Нажмите на выделенный круг для отмены."
                         pick != null -> "Место ${pick!! + 1}: выберите действие"
-                        else -> "Нажмите на круг, чтобы изменить его место или устройство"
+                        else -> "Нажмите на круг для выбора или удерживайте, чтобы поменять местами"
                     }, fontSize = 11.sp, color = Color(Palette.TEXT_DIM), textAlign = TextAlign.Center,
                         modifier = Modifier.padding(top = 4.dp, start = 8.dp, end = 8.dp))
                 }
@@ -162,23 +172,80 @@ class MainActivity : ComponentActivity() {
                 if (pick == null && swapFrom == null) {
                     item {
                         CompactChip(onClick = { visibility = !visibility },
-                            label = { Text(if (visibility) "Закрыть видимость" else "Видимость устройств") },
+                            label = { Text(if (visibility) "Закрыть порядок" else "Порядок и видимость") },
                             colors = ChipDefaults.secondaryChipColors())
+                    }
+                    if (cfg.slots.isNotEmpty() && !visibility) {
+                        item {
+                            CompactChip(
+                                onClick = { WStore.changeCfg(this@MainActivity, cfg.copy(slots = emptyMap())) },
+                                label = { Text("Сбросить закрепления") },
+                                colors = ChipDefaults.secondaryChipColors(),
+                            )
+                        }
                     }
                 }
                 if (visibility) {
+                    val ordered = cfg.circles.ordered(all, ren)
+                    val orderedKeys = ordered.map(CircleSlots::key)
+                    val activeKeys = orderedKeys.filterNot { cfg.circles.isHidden(it, ren) }
+                    fun moveDevice(key: String, step: Int) {
+                        val idx = activeKeys.indexOf(key)
+                        val target = activeKeys.getOrNull(idx + step) ?: return
+                        val reordered = orderedKeys.toMutableList()
+                        val from = orderedKeys.indexOf(key)
+                        val to = orderedKeys.indexOf(target)
+                        if (from < 0 || to < 0) return
+                        reordered[from] = target
+                        reordered[to] = key
+                        saveVisibility(cfg.circles.withPriority(reordered, ren))
+                    }
                     item {
                         ToggleChip(checked = !cfg.circles.hideCar, onCheckedChange = {
                             saveVisibility(cfg.circles.copy(hideCar = !it))
                         }, label = { Text("Geely") }, secondaryLabel = { Text("Заряд и топливо") },
                             toggleControl = { Icon(ToggleChipDefaults.switchIcon(!cfg.circles.hideCar), null) })
                     }
-                    items(cfg.circles.ordered(all, ren).filter { it.kind != Kind.CAR && it.kind != Kind.FUEL }) { g ->
+                    items(ordered) { g ->
                         val key = CircleSlots.key(g)
-                        ToggleChip(checked = !cfg.circles.isHidden(key, ren), onCheckedChange = {
-                            saveVisibility(cfg.circles.setHidden(key, !it, ren))
-                        }, label = { Text(g.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            toggleControl = { Icon(ToggleChipDefaults.switchIcon(!cfg.circles.isHidden(key, ren)), null) })
+                        val activeIdx = activeKeys.indexOf(key)
+                        val isCar = g.kind == Kind.CAR || g.kind == Kind.FUEL
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Button(
+                                onClick = { moveDevice(key, -1) },
+                                enabled = activeIdx > 0,
+                                modifier = Modifier.size(30.dp),
+                                colors = ButtonDefaults.secondaryButtonColors(),
+                            ) { Text("↑", fontSize = 12.sp) }
+                            Button(
+                                onClick = { moveDevice(key, 1) },
+                                enabled = activeIdx in 0 until activeKeys.lastIndex,
+                                modifier = Modifier.size(30.dp),
+                                colors = ButtonDefaults.secondaryButtonColors(),
+                            ) { Text("↓", fontSize = 12.sp) }
+                            if (!isCar) {
+                                ToggleChip(
+                                    checked = !cfg.circles.isHidden(key, ren),
+                                    onCheckedChange = { saveVisibility(cfg.circles.setHidden(key, !it, ren)) },
+                                    label = { Text(g.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    toggleControl = { Icon(ToggleChipDefaults.switchIcon(!cfg.circles.isHidden(key, ren)), null) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                Chip(
+                                    onClick = {},
+                                    enabled = false,
+                                    label = { Text(g.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    secondaryLabel = { Text(if (g.kind == Kind.CAR) "Заряд" else "Топливо") },
+                                    colors = ChipDefaults.secondaryChipColors(),
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
                     items(cfg.circles.hiddenWithoutData(all, ren)) { key ->
                         ToggleChip(checked = false, onCheckedChange = {
@@ -186,6 +253,15 @@ class MainActivity : ComponentActivity() {
                         }, label = { Text(key.substringAfter('|'), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             secondaryLabel = { Text("Пока нет данных") },
                             toggleControl = { Icon(ToggleChipDefaults.switchIcon(false), null) })
+                    }
+                    if (cfg.circles.priority.isNotEmpty()) {
+                        item {
+                            CompactChip(
+                                onClick = { saveVisibility(cfg.circles.copy(priority = emptyList())) },
+                                label = { Text("Порядок по умолчанию") },
+                                colors = ChipDefaults.secondaryChipColors(),
+                            )
+                        }
                     }
                 }
                 items(if (visibility || swapFrom != null) emptyList() else visible) { g ->

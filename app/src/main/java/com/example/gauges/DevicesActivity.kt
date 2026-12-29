@@ -26,6 +26,10 @@ import kotlinx.coroutines.tasks.await
  * разрешение на обновления, отправка новой версии), Bluetooth-гаджеты и все устройства в системе.
  */
 class DevicesActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_SHOW_ORDER = "show_order"
+    }
+
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         setContent { MaterialTheme(colorScheme = darkColorScheme()) { Surface(Modifier.fillMaxSize()) { Screen() } } }
@@ -88,7 +92,7 @@ class DevicesActivity : ComponentActivity() {
             TextButton({ finish() }, contentPadding = PaddingValues(0.dp)) { Text("‹ Назад") }
             Text("Устройства", style = MaterialTheme.typography.titleLarge)
 
-            var showOrder by remember { mutableStateOf(false) }
+            var showOrder by remember { mutableStateOf(intent.getBooleanExtra(EXTRA_SHOW_ORDER, false)) }
             OutlinedButton({ showOrder = !showOrder }, Modifier.fillMaxWidth()) {
                 Text(if (showOrder) "Свернуть порядок и видимость" else "Порядок и видимость устройств")
             }

@@ -95,7 +95,7 @@ object SizeCfg {
     const val DEF = 1.0f
     const val MAX = 3.0f
     fun scale(c: Context) = Cfg.p(c).getFloat("circleScale", DEF)
-    fun set(c: Context, v: Float) { Cfg.p(c).edit().putFloat("circleScale", v).apply(); WCfg.clearAll(c, "circleScale") }
+    fun set(c: Context, v: Float) { Cfg.p(c).edit().putFloat("circleScale", v).apply() }
     /** Какой размер вообще помещается по высоте и ширине виджета (в долях от 100 %). */
     fun maxFit(wPx: Int, hPx: Int, dens: Float) = min(hPx / 1.41f, wPx / 1.90f) / (BASE_DP * dens)
 }
@@ -137,10 +137,24 @@ object WCfg {
         if (s.fsCharge != old.fsCharge) putFloat(k("fsCharge", id), s.fsCharge)
         if (s.rowMode != old.rowMode) putInt(k("rowMode", id), s.rowMode.coerceIn(0, 2))
     }.apply()
-    /** Общая настройка из приложения применяется ко всем виджетам: снимаем их личные значения этого параметра. */
+    /** Есть ли у этого виджета свои (личные) настройки поверх общих. */
+    fun hasOverrides(c: Context, id: Int): Boolean {
+        val p = Cfg.p(c)
+        return styleKeys.any { p.contains(k(it, id)) }
+    }
+    /** Есть ли хотя бы у одного виджета личные настройки. */
+    fun hasAnyOverrides(c: Context): Boolean =
+        Cfg.p(c).all.keys.any { name -> styleKeys.any { name.startsWith("${it}_w") } }
+    /** Активные ID всех виджетов «Круги» на экране. */
+    fun activeWidgetIds(c: Context): List<Int> {
+        val am = AppWidgetManager.getInstance(c)
+        return arcReceivers.flatMap { am.getAppWidgetIds(android.content.ComponentName(c, it)).toList() }.distinct()
+    }
+    /** Явный сброс личных настроек всех виджетов (по кнопке пользователя). */
     fun clearAll(c: Context, vararg keys: String) {
+        val target = if (keys.isEmpty()) styleKeys else keys.toList()
         val p = Cfg.p(c); val e = p.edit()
-        p.all.keys.filter { name -> keys.any { name.startsWith("${it}_w") } }.forEach { e.remove(it) }
+        p.all.keys.filter { name -> target.any { name.startsWith("${it}_w") } }.forEach { e.remove(it) }
         e.apply()
     }
     fun reset(c: Context, id: Int) = Cfg.p(c).edit().apply {
@@ -153,7 +167,7 @@ object BgCfg {
     fun on(c: Context) = Cfg.p(c).getBoolean("bgOn", true)
     fun alpha(c: Context) = Cfg.p(c).getFloat("bgAlpha", 1f)
     fun set(c: Context, on: Boolean, alpha: Float) {
-        Cfg.p(c).edit().putBoolean("bgOn", on).putFloat("bgAlpha", alpha).apply(); WCfg.clearAll(c, "bgOn", "bgAlpha")
+        Cfg.p(c).edit().putBoolean("bgOn", on).putFloat("bgAlpha", alpha).apply()
     }
 }
 
@@ -194,7 +208,7 @@ object FontCfg {
     fun temp(c: Context) = Cfg.p(c).getFloat("fsTemp", DEF_TEMP)
     fun charge(c: Context) = Cfg.p(c).getFloat("fsCharge", DEF_CHARGE)
     fun set(c: Context, temp: Float, charge: Float) {
-        Cfg.p(c).edit().putFloat("fsTemp", temp).putFloat("fsCharge", charge).apply(); WCfg.clearAll(c, "fsTemp", "fsCharge")
+        Cfg.p(c).edit().putFloat("fsTemp", temp).putFloat("fsCharge", charge).apply()
     }
 }
 
@@ -247,7 +261,17 @@ object ArcRenderer {
         return Grid(cols, rows, padX, padY, cw, ch, circleDia)
     }
 
-    fun render(c: Context, w: Int, h: Int, g: Grid, slots: List<Gauge?>, st: WSet, dens: Float = c.resources.displayMetrics.density): Bitmap {
+    /** Какой слот под точкой (x, y) в координатах Bitmap (или null за пределами сетки). */
+    fun hit(g: Grid, x: Float, y: Float): Int? {
+        if (g.cols <= 0 || g.rows <= 0 || g.cw <= 0f || g.ch <= 0f) return null
+        val col = ((x - g.padX) / g.cw).toInt()
+        val row = ((y - g.padY) / g.ch).toInt()
+        if (col !in 0 until g.cols || row !in 0 until g.rows) return null
+        return row * g.cols + col
+    }
+
+    fun render(c: Context, w: Int, h: Int, g: Grid, slots: List<Gauge?>, st: WSet,
+               dens: Float = c.resources.displayMetrics.density, selected: Int? = null): Bitmap {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val cv = Canvas(bmp)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -263,6 +287,7 @@ object ArcRenderer {
             val cx = g.padX + g.cw * (i % g.cols) + g.cw / 2
             val cy = g.padY + g.ch * (i / g.cols) + g.ch / 2
             GaugeArt.drawGauge(c, cv, cx, cy, g.d, gg, st.fsTemp, st.fsCharge, halo)
+            if (i == selected) GaugeArt.drawSelected(cv, cx, cy, g.d)
         }
         return bmp
     }

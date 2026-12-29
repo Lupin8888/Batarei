@@ -119,7 +119,9 @@ class PickActivity : ComponentActivity() {
                             finish()
                         }, Modifier.padding(horizontal = 12.dp)) { Text("Настройки виджета") }
                         TextButton({
-                            startActivity(Intent(this@PickActivity, DevicesActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            startActivity(Intent(this@PickActivity, DevicesActivity::class.java)
+                                .putExtra(DevicesActivity.EXTRA_SHOW_ORDER, true)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             finish()
                         }, Modifier.padding(horizontal = 12.dp)) { Text("Порядок и видимость устройств") }
                         TextButton({

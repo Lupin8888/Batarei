@@ -312,22 +312,51 @@ class MainActivity : ComponentActivity() {
                         if (sheetMsg.isNotEmpty()) Text(sheetMsg, style = MaterialTheme.typography.bodySmall)
                         HorizontalDivider()
                         Text("Вид «Кругов»", style = MaterialTheme.typography.titleMedium)
-                        Text("Для всех виджетов, в том числе с личными настройками. Свои настройки одного виджета — " +
-                            "долгое нажатие на него → «Настройки»; там же «Как в приложении» вернёт эти.",
+                        Text("Общие настройки по умолчанию. Личные настройки отдельных виджетов сохраняются; " +
+                            "изменить конкретный виджет можно ниже или долгим нажатием на него → «Настройки».",
                             style = MaterialTheme.typography.bodySmall)
                         val scope = rememberCoroutineScope()
                         var cst by remember { mutableStateOf(CommonCircles.load(this@MainActivity)) }
                         var csaved by remember { mutableStateOf(cst) }
+                        var overridesRev by remember { mutableIntStateOf(0) }
                         val cmax = remember { CommonCircles.maxScale(this@MainActivity) }
+                        val activeWidgets = remember(overridesRev) { WCfg.activeWidgetIds(this@MainActivity) }
+                        val hasOverrides = remember(overridesRev) { WCfg.hasAnyOverrides(this@MainActivity) }
                         val commit = { n: WSet ->
                             CommonCircles.save(this@MainActivity, csaved, n); csaved = n; cst = n
                             scope.launch { updateAllWidgets(this@MainActivity) }; Unit
                         }
+                        if (activeWidgets.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                activeWidgets.forEachIndexed { idx, wid ->
+                                    val custom = WCfg.hasOverrides(this@MainActivity, wid)
+                                    OutlinedButton({
+                                        startActivity(Intent(this@MainActivity, WidgetSettingsActivity::class.java)
+                                            .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, wid))
+                                    }, Modifier.fillMaxWidth()) {
+                                        Text("Настроить виджет #${idx + 1}" + if (custom) " · свои настройки ›" else " ›")
+                                    }
+                                }
+                            }
+                        }
+                        OutlinedButton({
+                            startActivity(Intent(this@MainActivity, DevicesActivity::class.java)
+                                .putExtra(DevicesActivity.EXTRA_SHOW_ORDER, true))
+                        }, Modifier.fillMaxWidth()) { Text("Порядок и видимость устройств ›") }
                         CircleControls(cst, cmax,
                             if (cmax < SizeCfg.MAX) "Больше ${(cmax * 100).roundToInt()} % не помещается даже в самый крупный виджет. " +
                                 "Растяните виджет вниз — круги станут крупнее. В виджетах поменьше размер ограничится сам." else null,
                             { cst = it }, commit)
-                        TextButton({ commit(CommonCircles.DEFAULT) }) { Text("Сбросить") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton({ commit(CommonCircles.DEFAULT) }) { Text("Сбросить общие") }
+                            if (hasOverrides) {
+                                TextButton({
+                                    WCfg.clearAll(this@MainActivity)
+                                    overridesRev++
+                                    scope.launch { updateAllWidgets(this@MainActivity) }
+                                }) { Text("Применить ко всем") }
+                            }
+                        }
                         if (rows.isNotEmpty()) {
                             HorizontalDivider()
                             // список устройств свёрнут по умолчанию: одна строка-заголовок, по нажатию раскрывается

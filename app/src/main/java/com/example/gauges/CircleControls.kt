@@ -51,7 +51,7 @@ object CommonCircles {
     fun load(c: Context) = WSet(SizeCfg.scale(c), BgCfg.on(c), BgCfg.alpha(c), FontCfg.temp(c), FontCfg.charge(c))
     val DEFAULT = WSet(SizeCfg.DEF, true, 1f, FontCfg.DEF_TEMP, FontCfg.DEF_CHARGE)
 
-    /** Записать только изменённые группы: каждая общая настройка снимает личные значения этой группы у всех виджетов. */
+    /** Записать только изменённые общие настройки, не стирая личные настройки отдельных виджетов. */
     fun save(c: Context, old: WSet, s: WSet) {
         if (s.scale != old.scale) SizeCfg.set(c, s.scale)
         if (s.fsTemp != old.fsTemp || s.fsCharge != old.fsCharge) FontCfg.set(c, s.fsTemp, s.fsCharge)

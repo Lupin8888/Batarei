@@ -128,4 +128,19 @@ class WidgetConfigPreserveAndSwapTest {
         val ordered = reordered.visible(data, emptyMap())
         assertEquals(listOf("Watch", "Tab", "ZF8"), ordered.map { it.name })
     }
+
+    @Test
+    fun syncPolicyPublishesOnChangeHeartbeatAndForce() {
+        val base = com.example.gauges.shared.BattState(pct = 51, temp = 29.0, charging = true)
+        val t0 = 1_000_000L
+        assertTrue(SyncPolicy.shouldPublish(null, base, 0L, t0))
+        // Unchanged within heartbeat window -> no duplicate push
+        assertFalse(SyncPolicy.shouldPublish(base, base, t0, t0 + 60_000L))
+        // Unchanged after heartbeat window -> heartbeat push to keep device online
+        assertTrue(SyncPolicy.shouldPublish(base, base, t0, t0 + SyncPolicy.HEARTBEAT_MS))
+        // Forced push (network switch / reconnect / watchdog) -> always publish
+        assertTrue(SyncPolicy.shouldPublish(base, base, t0, t0 + 1_000L, force = true))
+        // Battery percent change -> immediate publish
+        assertTrue(SyncPolicy.shouldPublish(base, base.copy(pct = 52), t0, t0 + 1_000L))
+    }
 }

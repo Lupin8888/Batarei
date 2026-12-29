@@ -94,6 +94,9 @@ object Cloud {
     }
     private fun db() = FirebaseDatabase.getInstance(BuildConfig.FB_DB_URL)
     fun goOnline() { if (configured) runCatching { db().goOnline() } }
+    /** Принудительный переподъём WebSocket (Wi-Fi ↔ 4G/5G или «зависший» сокет). */
+    fun reconnect() { if (configured) runCatching { db().goOffline(); db().goOnline() } }
+    fun connectedRef(): DatabaseReference = db().getReference(".info/connected")
     /** Номер версии для автообновления (открыт всем). */
     fun app(): DatabaseReference = db().getReference("app")
     /** Общая машина (Ник и Катя). */
@@ -340,6 +343,25 @@ object Cloud {
 }
 
 /** Ограниченный экспоненциальный интервал переподписки при обрыве/отмене слушателя Firebase. */
+internal object SyncPolicy {
+    const val HEARTBEAT_MS = 10 * 60_000L
+    const val SCREEN_ON_SYNC_MS = 2 * 60_000L
+
+    fun shouldPublish(
+        prev: BattState?,
+        curr: BattState,
+        lastPushMs: Long,
+        nowMs: Long,
+        force: Boolean = false,
+    ): Boolean {
+        if (force || prev == null) return true
+        if (prev.pct != curr.pct || prev.charging != curr.charging || tempText(prev.temp) != tempText(curr.temp)) {
+            return true
+        }
+        return lastPushMs <= 0L || (nowMs - lastPushMs) >= HEARTBEAT_MS
+    }
+}
+
 internal class ReconnectBackoff(
     private val baseMs: Long = 2_000L,
     private val maxMs: Long = 60_000L,
@@ -371,6 +393,10 @@ class LiveService : Service() {
     private var me: BattState? = null
     private var meTs: Long = 0L
     private var sentMe: BattState? = null
+    private var lastPushMs: Long = 0L
+    private var firebaseConnected: Boolean = false
+    private var activeNetwork: Network? = null
+    private var wasOffline: Boolean = false
     private var plugged: Boolean = false
     private var screenOn: Boolean = true
     private var samplerJob: Job? = null
@@ -427,29 +453,66 @@ class LiveService : Service() {
             Charges.sample(c, snap)   // отчёт о зарядке и «Критично» (0.41)
             GuidedCalibration.tick(c, snap.pct, snap.cc, snap.st, snap.cur, snap.t, snap.mv, snap.ts)
             ensureSampler()
-            val prev = sentMe
-            // температура уходит на виджет сразу, как только меняется видимая цифра (0.40; раньше — шаг 1 °C от отправленной)
-            val changed = prev == null || prev.pct != st.pct || prev.charging != st.charging ||
-                tempText(prev.temp) != tempText(st.temp)
-            if (changed) {
-                sentMe = st
-                val phoneGauge = Gauge(Cfg.sourceName(c), Kind.PHONE, st.pct, st.temp, st.charging, meTs.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                    form = Cfg.form(c), owner = Cfg.ownerKey(c),
-                    badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c))
-                if (familyMembership == FamilyShare.Membership.Yes) {
-                    val familySnap = Cloud.uid()?.let { FamilyShare.snapshotFromGauge(it, phoneGauge) }
-                    if (familySnap != null) publishedFamilyShowcase[familySnap.deviceKey] = familySnap
-                    Cloud.put(phoneGauge, publishFamily = true) {
-                        if (familySnap != null) scope.launch {
-                            FamilyShare.invalidateShowcaseKey(publishedFamilyShowcase, familySnap.deviceKey, familySnap)
-                        }
-                    }
-                } else {
-                    Cloud.put(phoneGauge, publishFamily = false)
-                }
+            if (publishOwnPhone(c, st, meTs.takeIf { it > 0L } ?: System.currentTimeMillis())) {
                 rebuild()
             }
         }
+    }
+
+    private fun hasActiveNetwork(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    /** Публикует текущее состояние этого телефона в /s и /family/live при изменении, по heartbeat или force. */
+    private fun publishOwnPhone(
+        c: Context,
+        state: BattState? = null,
+        ts: Long = System.currentTimeMillis(),
+        force: Boolean = false,
+    ): Boolean {
+        val st = state ?: Battery.read(c)
+        me = st
+        meTs = ts
+        if (!SyncPolicy.shouldPublish(sentMe, st, lastPushMs, ts, force)) return false
+        sentMe = st
+        lastPushMs = ts
+        val phoneGauge = Gauge(
+            Cfg.sourceName(c), Kind.PHONE, st.pct, st.temp, st.charging, ts,
+            form = Cfg.form(c), owner = Cfg.ownerKey(c),
+            badge = Cfg.ownerBadge(c), badgeColor = Cfg.ownerColor(c),
+        )
+        if (familyMembership == FamilyShare.Membership.Yes) {
+            val familySnap = Cloud.uid()?.let { FamilyShare.snapshotFromGauge(it, phoneGauge) }
+            if (familySnap != null) publishedFamilyShowcase[familySnap.deviceKey] = familySnap
+            Cloud.put(phoneGauge, publishFamily = true) {
+                if (familySnap != null) scope.launch {
+                    FamilyShare.invalidateShowcaseKey(publishedFamilyShowcase, familySnap.deviceKey, familySnap)
+                }
+            }
+        } else {
+            Cloud.put(phoneGauge, publishFamily = false)
+        }
+        return true
+    }
+
+    /** Принудительная синхронизация (watchdog / экран / переключение сети): оживляет сокет и освежает виджет. */
+    private fun syncNow(reason: String, reconnectIfDisconnected: Boolean = true) {
+        if (Cloud.configured && reconnectIfDisconnected && !firebaseConnected && hasActiveNetwork()) {
+            Log.i("LiveService", "Reconnecting Firebase ($reason)")
+            Cloud.reconnect()
+            val uid = Cloud.uid()
+            if (uid != null && (attachedUid != uid || (userWatchers.isEmpty() && attachJob?.isActive != true))) {
+                attachUserWatchers(uid)
+            }
+        }
+        publishOwnPhone(this, force = true)
+        if (familyMembership == FamilyShare.Membership.Yes) {
+            republishOwnFamilyShowcase(this, force = true)
+        }
+        rebuild(immediate = true)
     }
 
     @SuppressLint("MissingPermission")
@@ -502,6 +565,12 @@ class LiveService : Service() {
             Reports.recordSample(c, snap)
             Journal.record(c, snap)
             ensureSampler()
+            if (i.action == Intent.ACTION_SCREEN_ON) {
+                val age = System.currentTimeMillis() - lastPushMs
+                if (age >= SyncPolicy.SCREEN_ON_SYNC_MS || !firebaseConnected) {
+                    syncNow("screen_on")
+                }
+            }
         }
     }
 
@@ -534,6 +603,10 @@ class LiveService : Service() {
                         GuidedCalibration.tick(
                             this@LiveService, snap.pct, snap.cc, snap.st, snap.cur, snap.t, snap.mv, snap.ts,
                         )
+                        if (sentMe?.pct != snap.pct) {
+                            publishOwnPhone(this@LiveService, force = true)
+                            rebuild()
+                        }
                     } else {
                         plugged = false
                         Charges.closeIfDone(this@LiveService)
@@ -577,6 +650,19 @@ class LiveService : Service() {
                 Updater.onInfo(c, Updater.parseApp(s))
                 if (Cfg.p(c).getInt("upCode", 0) != before) Cloud.putPhoneDiag(c)   // «видит обновление» — в диагностику
             }
+            watchApp(Cloud.connectedRef()) { s ->
+                val connected = s.getValue(Boolean::class.java) == true
+                val was = firebaseConnected
+                firebaseConnected = connected
+                if (connected && !was) {
+                    reconnectBackoff.reset()
+                    publishOwnPhone(c, force = true)
+                    if (familyMembership == FamilyShare.Membership.Yes) {
+                        republishOwnFamilyShowcase(c, force = true)
+                    }
+                    rebuild(immediate = true)
+                }
+            }
             val al = FirebaseAuth.AuthStateListener {
                 scope.launch {
                     val uid = Cloud.uid()
@@ -591,16 +677,31 @@ class LiveService : Service() {
 
     private fun registerNetworkCallback() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        activeNetwork = cm.activeNetwork
         val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: Network) {
+                scope.launch {
+                    wasOffline = true
+                }
+            }
+
             override fun onAvailable(network: Network) {
                 scope.launch {
-                    Cloud.goOnline()
+                    val switched = activeNetwork != null && activeNetwork != network
+                    val needReconnect = switched || wasOffline || !firebaseConnected
+                    activeNetwork = network
+                    wasOffline = false
+                    if (needReconnect) Cloud.reconnect() else Cloud.goOnline()
                     Sheet.kick(this@LiveService)
                     if (Cloud.configured) {
                         val uid = Cloud.uid()
                         if (uid != null && (attachedUid != uid || (userWatchers.isEmpty() && attachJob?.isActive != true))) {
                             attachUserWatchers(uid)
                         }
+                    }
+                    publishOwnPhone(this@LiveService, force = true)
+                    if (familyMembership == FamilyShare.Membership.Yes) {
+                        republishOwnFamilyShowcase(this@LiveService, force = true)
                     }
                     rebuild(immediate = true)
                 }
@@ -992,7 +1093,10 @@ class LiveService : Service() {
         if (oldName != Cfg.name(c)) Cloud.putPhoneDiag(c)
     }
 
-    override fun onStartCommand(i: Intent?, flags: Int, id: Int) = START_STICKY
+    override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
+        if (i?.action == ACTION_SYNC) syncNow("watchdog")
+        return START_STICKY
+    }
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onDestroy() {
@@ -1123,9 +1227,11 @@ class LiveService : Service() {
     companion object {
         const val NOTIF_ID = 1; const val CHANNEL = "status"; const val OLD_CHANNEL = "live"
         const val ACTION_REPOST = "com.example.gauges.REPOST_NOTIFICATION"
+        const val ACTION_SYNC = "com.example.gauges.ACTION_SYNC"
         const val BT_BATTERY = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
         const val BT_BATTERY_LEVEL = "android.bluetooth.device.extra.BATTERY_LEVEL"
         fun start(c: Context) = try { c.startForegroundService(Intent(c, LiveService::class.java)) } catch (e: Exception) { null }
+        fun sync(c: Context) = try { c.startForegroundService(Intent(c, LiveService::class.java).setAction(ACTION_SYNC)) } catch (e: Exception) { null }
     }
 }
 
@@ -1201,9 +1307,9 @@ class BootReceiver : BroadcastReceiver() {
     }
 }
 
-/** Страховка: если система всё же остановила сервис — поднять его. Данные этот таймер не передаёт. */
+/** Страховка: каждые 15 мин проверяет сервис, оживляет «зависший» сокет и шлёт свежий heartbeat. */
 class WatchdogWorker(ctx: Context, p: WorkerParameters) : Worker(ctx, p) {
-    override fun doWork(): Result { LiveService.start(applicationContext); return Result.success() }
+    override fun doWork(): Result { LiveService.sync(applicationContext); return Result.success() }
 }
 
 fun startLive(c: Context) {

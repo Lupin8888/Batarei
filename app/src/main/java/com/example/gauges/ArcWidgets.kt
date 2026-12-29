@@ -264,6 +264,7 @@ object ArcRenderer {
     /** Какой слот под точкой (x, y) в координатах Bitmap (или null за пределами сетки). */
     fun hit(g: Grid, x: Float, y: Float): Int? {
         if (g.cols <= 0 || g.rows <= 0 || g.cw <= 0f || g.ch <= 0f) return null
+        if (x < g.padX || y < g.padY) return null
         val col = ((x - g.padX) / g.cw).toInt()
         val row = ((y - g.padY) / g.ch).toInt()
         if (col !in 0 until g.cols || row !in 0 until g.rows) return null

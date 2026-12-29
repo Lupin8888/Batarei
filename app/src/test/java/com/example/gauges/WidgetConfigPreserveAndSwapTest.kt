@@ -108,9 +108,9 @@ class WidgetConfigPreserveAndSwapTest {
 
     @Test
     fun circleSlotsSwapAndPriorityReorderWork() {
-        val phone = Gauge(name = "ZF8", kind = Kind.PHONE, pct = 80, stableName = "ZF8")
-        val watch = Gauge(name = "Watch", kind = Kind.WATCH, pct = 60, stableName = "Watch")
-        val tab = Gauge(name = "Tab", kind = Kind.PHONE, pct = 90, stableName = "Tab")
+        val phone = Gauge(name = "ZF8", kind = Kind.PHONE, pct = 80, sourceName = "ZF8")
+        val watch = Gauge(name = "Watch", kind = Kind.WATCH, pct = 60, sourceName = "Watch")
+        val tab = Gauge(name = "Tab", kind = Kind.PHONE, pct = 90, sourceName = "Tab")
         val data = listOf(phone, watch, tab)
         val prefs = CirclePreferences()
 
